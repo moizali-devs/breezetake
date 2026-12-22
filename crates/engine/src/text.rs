@@ -74,6 +74,11 @@ const FONT_DATA: &[(&str, &[u8])] = embed_fonts![
     "poppins/Poppins-Regular.ttf",
     "poppins/Poppins-Bold.ttf",
     "roboto/Roboto[wdth,wght].ttf",
+    "tiktoksans/TikTokSans36pt-Regular.ttf",
+    "tiktoksans/TikTokSans36pt-Medium.ttf",
+    "tiktoksans/TikTokSans36pt-SemiBold.ttf",
+    "tiktoksans/TikTokSans36pt-Bold.ttf",
+    "tiktoksans/TikTokSans36pt-ExtraBold.ttf",
 ];
 
 static BUNDLED_FONTS: std::sync::LazyLock<Vec<&'static [u8]>> = std::sync::LazyLock::new(|| {

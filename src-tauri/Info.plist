@@ -2,7 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Nuzky records your voiceover with the microphone while the voiceover panel is open.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Talking Cut opens the videos you drop from your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Talking Cut opens the videos you drop from your Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Talking Cut opens the videos you drop from your Downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Talking Cut opens the videos you drop from this disk.</string>
 </dict>
 </plist>

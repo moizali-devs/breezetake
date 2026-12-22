@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Talking Cut</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <section id="setup" class="setup" hidden>
+      <div>
+        <strong id="setup-title"></strong>
+        <p id="setup-text"></p>
+      </div>
+      <div class="bar"><i id="setup-bar"></i></div>
+      <button id="setup-retry" class="quiet" hidden>Try again</button>
+    </section>
+
+    <button id="drop" class="drop">
+      <span id="wave" class="wave" aria-hidden="true"></span>
+      <strong>Drop your videos here</strong>
+      <span>or click to choose them</span>
+    </button>
+
+    <ul id="cards" class="cards"></ul>
+  </main>
+
+  <aside>
+    <fieldset id="cuts">
+      <legend>Quiet parts</legend>
+      <div class="pair">
+        <label><input type="radio" name="cuts" value="natural"><span>Natural</span></label>
+        <label><input type="radio" name="cuts" value="tight"><span>Tight</span></label>
+      </div>
+      <p id="cuts-note"></p>
+    </fieldset>
+
+    <fieldset id="look">
+      <legend>Captions</legend>
+      <div class="looks">
+        <label><input type="radio" name="look" value="classic"><span class="look classic"><b>in the moment</b></span><em>Classic</em></label>
+        <label><input type="radio" name="look" value="quiet"><span class="look soft"><b>I wanna read you the<br>very first entry</b></span><em>Quiet</em></label>
+        <label><input type="radio" name="look" value="box"><span class="look box"><b>in the moment</b></span><em>Box</em></label>
+      </div>
+    </fieldset>
+
+    <fieldset id="title">
+      <legend>Title</legend>
+      <div class="pair">
+        <label><input type="radio" name="title" value="stays"><span>Stays on</span></label>
+        <label><input type="radio" name="title" value="fades"><span>Fades after 5 s</span></label>
+      </div>
+    </fieldset>
+
+    <label class="switch">
+      <span><b>Check the words first</b><small>Read and fix the captions before the video is made</small></span>
+      <input type="checkbox" id="check">
+    </label>
+
+    <fieldset>
+      <legend>Finished videos go to</legend>
+      <button id="folder" class="folder" title="Choose another folder"></button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Names and words I use</legend>
+      <p>Spelled your way in the captions.</p>
+      <div id="words" class="chips"></div>
+      <form id="add-word"><input id="new-word" maxlength="40" placeholder="Add a name or word" aria-label="Add a name or word"><button class="quiet">Add</button></form>
+    </fieldset>
+
+    <button id="about-open" class="link">About Talking Cut</button>
+  </aside>
+
+  <footer>
+    <span id="summary"></span>
+    <button id="go" class="go" disabled>Make my videos</button>
+  </footer>
+
+  <dialog id="checker">
+    <header>
+      <h2>Check the words</h2>
+      <p>Click a word to fix it. Leave it empty to hide it. Words with a dotted line are the ones I was less sure about. The sound never changes.</p>
+    </header>
+    <div id="text" class="text"></div>
+    <footer>
+      <span id="fixed"></span>
+      <button id="later" class="quiet">Not now</button>
+      <button id="finish" class="go">Finish the video</button>
+    </footer>
+  </dialog>
+
+  <dialog id="about">
+    <h2>Talking Cut</h2>
+    <p>Everything happens on this computer. Your videos are never uploaded. The app only goes online once, to download its speech tools.</p>
+    <p>Talking Cut is free software under the GNU General Public License, version 3 or later, and comes with no warranty. You may share it and change it under the same license. Whoever gave you this app also gives you its full source code when you ask.</p>
+    <p>It is a changed version of Nuzky, an open source video editor by Tomáš Mach and contributors (github.com/nuzkyapp/nuzky). The Nuzky project does not make or support this app. Letters: TikTok Sans, SIL Open Font License 1.1.</p>
+    <footer><button id="about-close" class="go">Close</button></footer>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>

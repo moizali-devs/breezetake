@@ -1,0 +1,51 @@
+//! What the person reads when something goes wrong. The engine's own words go to the log.
+
+pub fn plain(error: &str) -> String {
+    let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
+    let text = if has(&["CANCELLED"]) {
+        "Stopped."
+    } else if has(&["NO_SPEECH"]) {
+        "I could not hear anyone talking in this video, so there is nothing to cut or caption. Check that it has sound."
+    } else if has(&["NO_PICTURE"]) {
+        "This file has sound but no picture. Drop a video instead."
+    } else if has(&["DOWNLOAD_FAILED", "MODEL_INVALID"]) {
+        "The speech tools could not be downloaded. Check your internet connection, then press Try again. What was already downloaded is kept."
+    } else if has(&["MODEL_MISSING", "MODEL_"]) {
+        "The speech tools are not on this computer yet. Connect to the internet, then press Try again."
+    } else if has(&["No space left", "not enough space", "os error 28", "os error 112", "DISK_FULL"]) {
+        "This computer is out of space. Free up some room, then press Try again."
+    } else if has(&["FILE_GONE", "MEDIA_MISSING"]) {
+        "The video is no longer where it was. If you moved or renamed it, drop it in again."
+    } else if has(&["Permission denied", "Operation not permitted", "os error 13", "os error 5)", "OUTPUT_FOLDER"]) {
+        "I am not allowed to save in that folder. Pick another folder under Options, then press Try again."
+    } else if has(&["NOT_A_VIDEO"]) {
+        "This does not look like a video I can open. MOV and MP4 files from a phone or camera work best."
+    } else if has(&["ENGINE_STOPPED", "ENGINE_STUCK"]) {
+        "The video tool stopped in the middle of this one. Press Try again. Your original video is safe."
+    } else if has(&["ENGINE_MISSING"]) {
+        "Part of the app is missing. Install Talking Cut again."
+    } else {
+        "Something went wrong with this video. Press Try again. Your original video is safe."
+    };
+    text.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn errors_read_plainly() {
+        for (error, says) in [
+            ("DOWNLOAD_FAILED: speech model: dns error", "internet"),
+            ("writing: No space left on device (os error 28)", "out of space"),
+            ("NO_SPEECH", "could not hear"),
+            ("NOT_A_VIDEO: a.txt", "does not look like a video"),
+            ("anything else", "original video is safe"),
+        ] {
+            let text = plain(error);
+            assert!(text.contains(says), "{error}: {text}");
+            assert!(!text.contains('\u{2014}') && !text.contains('_'), "{text}");
+        }
+    }
+}

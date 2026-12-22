@@ -43,5 +43,30 @@
     "family": "Roboto",
     "file": "roboto/Roboto[wdth,wght].ttf",
     "weight": "100 900"
+  },
+  {
+    "family": "TikTok Sans",
+    "file": "tiktoksans/TikTokSans36pt-Regular.ttf",
+    "weight": "400"
+  },
+  {
+    "family": "TikTok Sans",
+    "file": "tiktoksans/TikTokSans36pt-Medium.ttf",
+    "weight": "500"
+  },
+  {
+    "family": "TikTok Sans",
+    "file": "tiktoksans/TikTokSans36pt-SemiBold.ttf",
+    "weight": "600"
+  },
+  {
+    "family": "TikTok Sans",
+    "file": "tiktoksans/TikTokSans36pt-Bold.ttf",
+    "weight": "700"
+  },
+  {
+    "family": "TikTok Sans",
+    "file": "tiktoksans/TikTokSans36pt-ExtraBold.ttf",
+    "weight": "800"
   }
 ]

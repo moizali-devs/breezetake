@@ -29,6 +29,15 @@ use nuzky_analysis::{VAD_MODEL, models_dir};
 // https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main
 // https://huggingface.co/api/models/ggml-org/whisper-vad/tree/main
 pub const MODELS: &[(&str, &str, Integrity)] = &[
+    // Talking Cut's own choice (crates/pipeline): slower than turbo, with fewer wrong words.
+    (
+        "large-v3-q5_0",
+        "Most accurate, large",
+        Integrity {
+            size: 1_081_140_203,
+            sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+        },
+    ),
     (
         "base",
         "Fast",

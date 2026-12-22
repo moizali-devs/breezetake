@@ -1,0 +1,376 @@
+//! The steps from a dropped file to a finished video. Each opens the engine anew on the job's own project file.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::engine::{CANCELLED, Engine, EngineConfig};
+use crate::look::{self, Canvas, Face};
+use crate::settings::{Cuts, Settings};
+use crate::{Result, Word, captions, files, models, number};
+
+/// What one job works with.
+#[derive(Clone)]
+pub struct Job {
+    pub engine: EngineConfig,
+    pub source: PathBuf,
+    /// The job's own folder, deleted when the job ends.
+    pub folder: PathBuf,
+    pub cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Clip {
+    pub width: i64,
+    pub height: i64,
+    pub fps: i64,
+    pub duration_us: i64,
+    pub has_audio: bool,
+}
+
+/// A video that is cut and understood, ready to be captioned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prepared {
+    pub clip: Clip,
+    pub words: Vec<Word>,
+    pub duration_us: i64,
+}
+
+type Progress<'a> = &'a mut dyn FnMut(&'static str, f32);
+
+impl Job {
+    fn project(&self) -> PathBuf {
+        self.folder.join("project.json")
+    }
+
+    fn open(&self, project: &Path) -> Result<Engine> {
+        Engine::start(&self.engine, project, &self.folder, self.cancel.clone())
+    }
+
+    fn new_project(&self, file: &Path) -> Result<()> {
+        let project = json!({"version": 1, "name": "Talking Cut",
+            "canvas": {"width": 1080, "height": 1920, "fps": 30, "background": "#000000"}, "assets": [],
+            "tracks": [{"id": "main", "kind": "video", "name": "Main", "clips": []}]});
+        std::fs::create_dir_all(&self.folder)
+            .and_then(|()| std::fs::write(file, project.to_string()))
+            .map_err(|e| format!("WORK_FOLDER: {e}"))
+    }
+}
+
+fn begin(engine: &mut Engine, label: &str) -> Result<String> {
+    let run = engine.call("begin_run", json!({"label": label}))?;
+    run["run_id"].as_str().map(str::to_owned).ok_or_else(|| "TOOL_FAILED: no run".into())
+}
+
+fn end(engine: &mut Engine, run: &str) -> Result<()> {
+    engine.call("end_run", json!({"run_id": run, "action": "keep"})).map(|_| ())
+}
+
+/// Imports the source and returns its asset.
+fn import(engine: &mut Engine, run: &str, source: &Path) -> Result<Value> {
+    if !source.is_file() {
+        return Err("FILE_GONE".into());
+    }
+    let imported = engine
+        .call("import_media", json!({"run_id": run, "paths": [source]}))
+        .map_err(|e| if e == CANCELLED || e.starts_with("ENGINE_") { e } else { format!("NOT_A_VIDEO: {e}") })?;
+    let id = imported["asset_ids"][0].as_str().ok_or("NOT_A_VIDEO")?.to_owned();
+    let mut state = engine.call("get_state", json!({}))?;
+    let assets = state["assets"].as_array_mut().ok_or("NOT_A_VIDEO")?;
+    assets.iter_mut().find(|a| a["id"] == id.as_str()).map(Value::take).ok_or_else(|| "NOT_A_VIDEO".into())
+}
+
+/// Phones record at a rate that wanders around the one they are set to, and some files say 29.97 for 30.
+fn frame_rate(fps: f64) -> i64 {
+    const COMMON: [f64; 6] = [24.0, 25.0, 30.0, 48.0, 50.0, 60.0];
+    let near = COMMON.into_iter().min_by(|a, b| (a - fps).abs().total_cmp(&(b - fps).abs())).unwrap_or(30.0);
+    if (near - fps).abs() <= near * 0.04 { near as i64 } else { (fps.round() as i64).clamp(12, 60) }
+}
+
+fn clip_of(asset: &Value) -> Result<Clip> {
+    match asset["kind"].as_str() {
+        Some("video") => {}
+        Some("audio") => return Err("NO_PICTURE".into()),
+        _ => return Err("NOT_A_VIDEO: not a video".into()),
+    }
+    Ok(Clip {
+        // H.264 needs even sides.
+        width: number(asset, "width") & !1,
+        height: number(asset, "height") & !1,
+        fps: frame_rate(asset["fps"].as_f64().unwrap_or(30.0)),
+        duration_us: number(asset, "durationUs"),
+        has_audio: asset["hasAudio"] == true,
+    })
+}
+
+/// Looks at a dropped file: what it is, and a small picture of it as a data URL.
+pub fn look_at(job: &Job) -> Result<(Clip, Option<String>)> {
+    let file = job.folder.join("look.json");
+    job.new_project(&file)?;
+    let mut engine = job.open(&file)?;
+    let run = begin(&mut engine, "Look")?;
+    let asset = import(&mut engine, &run, &job.source)?;
+    let clip = clip_of(&asset)?;
+    let edits = json!([
+        {"type": "setCanvas", "width": clip.width, "height": clip.height, "fps": clip.fps},
+        {"type": "addClip", "assetId": asset["id"]},
+    ]);
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}))?;
+    let at = (clip.duration_us / 4).min(2_000_000);
+    // A video without a small picture is still a video.
+    let picture = engine.call_raw("inspect_frames", json!({"times_us": [at], "width": 240})).ok().and_then(|frames| {
+        let image = frames["content"].as_array()?.iter().find(|c| c["type"] == "image")?;
+        Some(format!("data:{};base64,{}", image["mimeType"].as_str()?, image["data"].as_str()?))
+    });
+    end(&mut engine, &run)?;
+    engine.close();
+    Ok((clip, picture))
+}
+
+/// How quiet parts are cut: the pause that stays, and the silence kept before and after a word next to a cut.
+fn cutting(cuts: Cuts) -> (i64, i64, i64) {
+    match cuts {
+        Cuts::Natural => (300_000, 80_000, 120_000),
+        Cuts::Tight => (160_000, 60_000, 90_000),
+    }
+}
+
+/// Every word of the cut video.
+fn transcript(engine: &mut Engine) -> Result<(Vec<Word>, String)> {
+    let mut words = Vec::new();
+    let mut ask = json!({"limit": 500});
+    loop {
+        let page = engine.call("get_transcript", ask)?;
+        for word in page["words"].as_array().into_iter().flatten() {
+            words.push(Word {
+                text: word["text"].as_str().unwrap_or_default().trim().to_owned(),
+                start_us: number(word, "start_us"),
+                end_us: number(word, "end_us"),
+                sure: word["p"].as_f64().unwrap_or(1.0),
+            });
+        }
+        match page["next_cursor"].as_str() {
+            Some(next) => ask = json!({"cursor": next, "limit": 500}),
+            None => return Ok((words, page["transcript_key"].as_str().unwrap_or_default().to_owned())),
+        }
+    }
+}
+
+/// Sound is prepared in the background, so a tool that needs it is asked again until it is there.
+fn once_ready(engine: &mut Engine, tool: &str, arguments: &Value) -> Result<Value> {
+    for _ in 0..600 {
+        match engine.call(tool, arguments.clone()) {
+            Err(e) if e.contains("AUDIO_NOT_READY") => std::thread::sleep(std::time::Duration::from_millis(300)),
+            answer => return answer,
+        }
+    }
+    Err("ENGINE_STUCK".into())
+}
+
+/// Listens to the video and cuts its quiet parts.
+pub fn prepare(job: &Job, settings: &Settings, progress: Progress) -> Result<Prepared> {
+    progress("Opening the video", 0.0);
+    // The hint for speech recognition, read by the engine from its data folder.
+    std::fs::create_dir_all(&job.engine.data)
+        .and_then(|()| std::fs::write(job.engine.data.join("glossary.json"), serde_json::to_vec(&settings.words)?))
+        .map_err(|e| format!("WORK_FOLDER: {e}"))?;
+    // A video that was stopped while its words waited leaves the engine's notes on the old project here.
+    let _ = std::fs::remove_dir_all(&job.folder);
+    let file = job.project();
+    job.new_project(&file)?;
+    let mut engine = job.open(&file)?;
+    let run = begin(&mut engine, "Add the video")?;
+    let asset = import(&mut engine, &run, &job.source)?;
+    let clip = clip_of(&asset)?;
+    if !clip.has_audio {
+        return Err("NO_SPEECH: no sound".into());
+    }
+    let edits = json!([
+        {"type": "setCanvas", "width": clip.width, "height": clip.height, "fps": clip.fps},
+        {"type": "addClip", "assetId": asset["id"]},
+    ]);
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}))?;
+    end(&mut engine, &run)?;
+
+    let ask = json!({"asset_ids": [asset["id"]], "language": "en", "model": models::SPEECH});
+    engine.job("transcribe", ask, &mut |done| progress("Listening to what you say", done))?;
+    progress("Cutting the quiet parts", 0.0);
+    let (words, key) = transcript(&mut engine)?;
+    if words.is_empty() {
+        return Err("NO_SPEECH: no words".into());
+    }
+    let run = begin(&mut engine, "Cut the quiet parts")?;
+    let (pause, before, after) = cutting(settings.cuts);
+    let cut = once_ready(
+        &mut engine,
+        "edit_transcript",
+        &json!({"run_id": run, "request_id": "cut", "transcript_key": key, "shorten_pauses_us": pause,
+            "keep_before_word_us": before, "keep_after_word_us": after}),
+    );
+    match cut {
+        Err(e) if e.contains("NOTHING_TO_CUT") => {}
+        other => drop(other?),
+    }
+    end(&mut engine, &run)?;
+    let (mut words, _) = transcript(&mut engine)?;
+    captions::spell(&mut words, &settings.words);
+    let duration_us = number(&engine.call("get_state", json!({}))?, "duration_us");
+    engine.close();
+    if words.is_empty() {
+        return Err("NO_SPEECH: no words".into());
+    }
+    Ok(Prepared { clip, words, duration_us })
+}
+
+/// Where the speaker's face is through the video. The engine only tells which texts cover a face and which face, so
+/// a copy of the project gets a wall of text in half-second pieces and every face is reported with its place.
+fn faces(job: &Job, prepared: &Prepared, progress: &mut dyn FnMut(f32)) -> Result<Vec<Face>> {
+    let file = job.folder.join("faces.json");
+    std::fs::copy(job.project(), &file).map_err(|e| format!("WORK_FOLDER: {e}"))?;
+    let canvas = Canvas { width: prepared.clip.width, height: prepared.clip.height };
+    let pieces = (prepared.duration_us / 500_000).clamp(1, 240);
+    let wall = ["MMMMMMM"; 9].join("\n");
+    let segments: Vec<Value> = (0..pieces)
+        .map(|i| {
+            json!({"startUs": prepared.duration_us * i / pieces, "endUs": prepared.duration_us * (i + 1) / pieces,
+                "text": wall})
+        })
+        .collect();
+    let style = json!({"fontSize": 170.0 * canvas.unit(), "color": "#ffffff"});
+    let mut engine = job.open(&file)?;
+    let run = begin(&mut engine, "Find the face")?;
+    let add = json!([{"type": "addCaptions", "segments": segments, "style": style, "transform": {"x": 0, "y": 0}}]);
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "wall", "edits": add}))?;
+    end(&mut engine, &run)?;
+    let found = engine.job("analyze", json!({"kind": "covered_faces"}), progress)?;
+    engine.close();
+    let height = canvas.height as f64;
+    let faces = found["covered"].as_array().into_iter().flatten().filter_map(|covered| {
+        let (y, h) = (covered["face"][1].as_f64()?, covered["face"][3].as_f64()?);
+        Some(Face { top: y / height, bottom: (y + h) / height })
+    });
+    Ok(faces.collect())
+}
+
+/// Adds the captions and the title and writes the finished video. Returns where it is.
+pub fn finish(
+    job: &Job,
+    prepared: &Prepared,
+    fixes: &HashMap<usize, String>,
+    title: &str,
+    settings: &Settings,
+    progress: Progress,
+) -> Result<PathBuf> {
+    let clip = &prepared.clip;
+    let canvas = Canvas { width: clip.width, height: clip.height };
+    progress("Finding room for the words", 0.0);
+    // Without the face the captions take their usual place.
+    let faces = match faces(job, prepared, &mut |done| progress("Finding room for the words", done)) {
+        Err(e) if e == CANCELLED => return Err(e),
+        faces => faces.unwrap_or_default(),
+    };
+    progress("Adding captions and title", 0.0);
+    let words = captions::corrected(&prepared.words, fixes);
+    let found = captions::split(&words, look::captions(settings.look), &settings.words, prepared.duration_us);
+    let mut edits = Vec::new();
+    if !found.is_empty() {
+        let segments: Vec<Value> =
+            found.iter().map(|c| json!({"startUs": c.start_us, "endUs": c.end_us, "text": c.text})).collect();
+        let y = look::caption_y(&faces, settings.look, canvas) - 0.5;
+        edits.push(json!({"type": "addCaptions", "segments": segments,
+            "style": look::caption_style(settings.look, canvas), "transform": {"x": 0, "y": y}}));
+    }
+    let title_look = look::title(title, settings.look, canvas, look::face_top(&faces));
+    let mut engine = job.open(&job.project())?;
+    let run = begin(&mut engine, "Captions and title")?;
+    if let Some(title) = &title_look {
+        edits.push(json!({"type": "addText", "startUs": 0, "text": title.text, "style": title.style}));
+    }
+    if !edits.is_empty() {
+        engine.call("apply_edits", json!({"run_id": run, "request_id": "text", "edits": edits}))?;
+    }
+    if let Some(title) = &title_look {
+        let state = engine.call("get_state", json!({}))?;
+        let id = state["tracks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["kind"] == "text" && t["name"] != "Captions")
+            .flat_map(|t| t["clips"].as_array().into_iter().flatten())
+            .find_map(|c| c["id"].as_str())
+            .ok_or("TOOL_FAILED: the title is missing")?;
+        let fades = settings.title_fades && prepared.duration_us > 5_000_000;
+        let stays = if fades { 5_000_000 } else { prepared.duration_us };
+        let mut edits = vec![
+            json!({"type": "trimClip", "clipId": id, "startUs": 0, "durationUs": stays}),
+            json!({"type": "updateClip", "clipId": id,
+                "transform": {"x": 0, "y": title.y - 0.5, "scale": 1, "rotation": 0, "opacity": 1}}),
+        ];
+        if fades {
+            edits.push(json!({"type": "setAnimation", "clipId": id, "slot": "out",
+                "animation": {"kind": "fade", "durationUs": 400_000}}));
+        }
+        engine.call("apply_edits", json!({"run_id": run, "request_id": "title", "edits": edits}))?;
+    }
+    end(&mut engine, &run)?;
+    engine.close();
+
+    progress("Making your video", 0.0);
+    let part = Part::new(&settings.folder, &job.folder)?;
+    let mut engine = job.open(&job.project())?;
+    // The source's own size and rate at the engine's best quality. No preset: those change size, rate and loudness.
+    let ask =
+        json!({"path": part.file(), "resolution": clip.width.min(clip.height), "fps": clip.fps, "quality": "high"});
+    engine.job("export_video", ask, &mut |done| progress("Making your video", done))?;
+    engine.close();
+    files::publish(&part.file(), &settings.folder, &files::stem(title, &job.source))
+}
+
+/// A hidden folder for the unfinished video, inside the folder it will end up in so the last step is only a rename.
+/// The engine writes its own temporary file beside the name it is given, and all of it goes when the job ends.
+struct Part(PathBuf);
+
+impl Part {
+    fn new(folder: &Path, job: &Path) -> Result<Self> {
+        let id = job.file_name().unwrap_or_default().to_string_lossy();
+        let part = Self(folder.join(format!(".talking-cut-{id}")));
+        std::fs::create_dir_all(&part.0).map_err(|e| format!("OUTPUT_FOLDER: {e}"))?;
+        Ok(part)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("video.mp4")
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_frame_rates_become_the_rate_they_mean() {
+        for (fps, means) in [
+            (29.97, 30),
+            (30.0, 30),
+            (28.9, 30),
+            (59.94, 60),
+            (58.7, 60),
+            (23.976, 24),
+            (25.0, 25),
+            (120.0, 60),
+            (15.0, 15),
+            (240.0, 60),
+        ] {
+            assert_eq!(frame_rate(fps), means, "{fps}");
+        }
+    }
+}
