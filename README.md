@@ -15,6 +15,7 @@ Talking Cut edits talking videos for TikTok and Reels. It takes out the pauses, 
 
 <p align="center">
   <img src="docs/images/before-after.gif" alt="The same moment before and after: the finished video has a title, captions and a photo that fades in on the word friends" width="600">
+  <br><sub>Clip by Dianne Glavaš, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="#who-made-what">Full credit</a></sub>
 </p>
 
 ## What it does
@@ -114,8 +115,9 @@ What was measured for version 0.2.0, on real phone clips and on made-up ones:
 | **Stop** | Work ends in under half a second, and no half-made file is left behind |
 | **Photos** | Landscape, portrait, very tall, very wide, 108 megapixels, transparent, turned by EXIF and HEIC; on the first word, the last word and two words in a row |
 | **Bad files** | Damaged videos and photos, silent videos and a crash of the engine each get a plain message, and the rest of the batch goes on |
+| **On a Mac** | The finished disk image, on a GitHub Mac (macOS 15.8, virtual M2 Pro) without Homebrew: first download and two videos in about two minutes, then videos and an iPhone-style HEIC dragged in, placed and finished with real mouse events |
 
-<!-- mac -->
+Not tested: a physical Mac, and macOS 26 or newer.
 
 ## Build it
 

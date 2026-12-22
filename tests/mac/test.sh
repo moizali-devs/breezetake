@@ -80,7 +80,7 @@ check "nothing keeps running after quitting" bash -c "! pgrep -f 'talking-cut mc
 mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
 cp "$in/talk.mov" "$work/Dragged in.mov"
 hand() { swift "$here/mouse.swift" "$1" "Talking Cut" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
-# The places below are those of the window's first size, title bar included.
+# The places below are for the 1024 by 768 screen of a GitHub Mac, title bar included.
 launch "$work/drop" "" "$in/face.mp4"; sleep 8
 if hand drag 364 600 "$work/Dragged in.mov"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
 sleep 4; shot 3-video-dropped
@@ -93,8 +93,8 @@ sleep 3; shot 5-started
 if finished "$work/drop" 1 200; then pass "the video without photos was made without stopping: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
 sleep 2; shot 6-waiting-for-the-photo
 hand click 623 318; sleep 3; shot 7-words
-hand click 438 467; sleep 2; shot 8-placed
-hand click 778 608; sleep 2
+hand click 433 399; sleep 2; shot 8-placed
+hand click 770 540; sleep 2
 if finished "$work/drop" 2 200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
 for made in "$work"/drop/finished/*.mp4; do cp "$made" "$out/drop-$(basename "$made")"; done
 shot 9-drop-finished
