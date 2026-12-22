@@ -7,10 +7,11 @@ mod engine;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use talking_cut_pipeline::engine::EngineConfig;
-use talking_cut_pipeline::queue::{Queue, View};
+use talking_cut_pipeline::queue::{Queue, Status, View};
 use talking_cut_pipeline::settings::Settings;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -115,6 +116,20 @@ fn reveal(handle: AppHandle, app: State<App>, id: u64) -> bool {
     handle.opener().reveal_item_in_dir(file).is_ok()
 }
 
+/// Gives every video `title` and starts them once they are open.
+fn press_start(handle: &AppHandle, title: &str) {
+    let app = handle.state::<App>();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let cards = app.queue.view().cards;
+        if !cards.is_empty() && cards.iter().all(|card| card.status != Status::Opening) {
+            cards.iter().for_each(|card| app.queue.set_title(card.id, title.to_owned()));
+            let settings = app.settings.lock().unwrap().clone();
+            return app.queue.start(None, &settings);
+        }
+    }
+}
+
 fn engine_config(data: PathBuf) -> EngineConfig {
     #[cfg(feature = "engine")]
     {
@@ -154,6 +169,11 @@ fn main() {
             // Videos named on the command line are added like dropped ones.
             queue.add(std::env::args_os().skip(1).map(PathBuf::from).filter(|path| path.is_file()).collect());
             tauri.manage(App { queue, settings: Mutex::new(settings), settings_file });
+            // The test of the packaged app (scripts/test-mac.sh) has nobody to press the button.
+            if let Ok(title) = std::env::var("TALKING_CUT_START") {
+                let handle = tauri.handle().clone();
+                std::thread::spawn(move || press_start(&handle, &title));
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {

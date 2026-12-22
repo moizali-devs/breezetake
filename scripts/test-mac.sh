@@ -1,0 +1,92 @@
+#!/bin/bash
+# Tests the finished disk image like the person who gets it: on a Mac without Homebrew, through the app's own window.
+# scripts/test-mac.sh <folder with the .dmg and test clips> <folder for results>. Made for a throwaway GitHub Mac: it
+# moves /opt/homebrew away and installs the app in /Applications.
+set -uo pipefail
+in=$(cd "$1" && pwd); mkdir -p "$2"; out=$(cd "$2" && pwd); here=$(cd "$(dirname "$0")" && pwd)
+app="/Applications/Talking Cut.app"; exe="$app/Contents/MacOS/talking-cut"; bad=0
+pass() { echo "PASS  $*" | tee -a "$out/results.txt"; }
+fail() { echo "FAIL  $*" | tee -a "$out/results.txt"; bad=1; }
+note() { echo "      $*" | tee -a "$out/results.txt"; }
+check() { local name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
+note "$(sw_vers -productVersion) $(uname -m) $(sysctl -n machdep.cpu.brand_string)"
+
+[ -d /opt/homebrew ] && sudo mv /opt/homebrew /opt/homebrew-away
+check "Homebrew and FFmpeg are gone" bash -c '! ls /opt/homebrew /usr/local/Cellar >/dev/null 2>&1 && ! PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin command -v ffmpeg'
+
+mount=$(mktemp -d)
+hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$in"/*.dmg >/dev/null && ls -la "$mount"
+ditto "$mount/Talking Cut.app" "$app" && hdiutil detach "$mount" >/dev/null
+
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
+note "bundle $(plist CFBundleIdentifier), version $(plist CFBundleShortVersionString), minimum macOS $(plist LSMinimumSystemVersion)"
+check "bundle identifier" test "$(plist CFBundleIdentifier)" = local.talkingcut.desktop
+check "minimum macOS is 15" test "$(plist LSMinimumSystemVersion)" = 15.0
+check "codesign --verify --deep --strict" codesign --verify --deep --strict --verbose=2 "$app"
+codesign -dv "$app" 2>&1 | grep -E 'Signature|Identifier' | while read -r line; do note "$line"; done
+files=0; wrong=0
+while IFS= read -r file; do
+  file -b "$file" | grep -q Mach-O || continue
+  files=$((files + 1))
+  { echo "== ${file#"$app"/}"; otool -L "$file" | tail -n +2; } >> "$out/otool.txt"
+  [ "$(lipo -archs "$file")" = arm64 ] || { note "not arm64: $file"; wrong=1; }
+  otool -L "$file" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/|@rpath/)' && wrong=1
+  otool -l "$file" | awk '/LC_RPATH/{r=1} r&&/ path /{print $2; r=0}' | grep -E '^/(opt|usr/local|Users)' && { note "rpath in $file"; wrong=1; }
+  # @rpath may only be a library's own name.
+  while read -r dep; do
+    case $dep in @loader_path/*|@executable_path/*) [ -f "$app/Contents/Frameworks/${dep##*/}" ] || { note "$file needs missing $dep"; wrong=1; };; esac
+  done < <(otool -L "$file" | tail -n +2 | awk '{print $1}')
+  min=$(otool -l "$file" | awk '/minos/{print $2; exit}')
+  [ "${min%%.*}" -le 15 ] || { note "$file needs macOS $min"; wrong=1; }
+done < <(find "$app/Contents" -type f)
+check "$files binaries: arm64, macOS 15 or older, no outside library paths" test "$wrong" = 0
+
+shot() { screencapture -x "$out/$1.png" || note "no screenshot: $1"; }
+launch() { # <data folder> <title> <files...>
+  local data=$1 title=$2; shift 2
+  mkdir -p "$data/finished"; echo "{\"folder\":\"$data/finished\"}" > "$data/settings.json"
+  open -n -a "$app" --env TALKING_CUT_DATA="$data" --env TALKING_CUT_START="$title" \
+    --stdout "$data/app.out" --stderr "$data/app.err" ${1:+--args "$@"}
+}
+window_up() { pgrep -f "$exe" >/dev/null; }
+finished() { # <data folder> <how many> <seconds>
+  local end=$((SECONDS + $3))
+  while [ "$SECONDS" -lt "$end" ]; do
+    find "$1/cache/jobs" -name engine.log -exec cat {} + > "$out/engine-now.log" 2>/dev/null
+    [ -s "$out/engine-now.log" ] && cp "$out/engine-now.log" "$out/engine-$(basename "$1").log"
+    [ "$(find "$1/finished" -maxdepth 1 -name '*.mp4' | wc -l)" -ge "$2" ] && return 0
+    [ -s "$1/cache/jobs/problems.log" ] && { sleep 5; return 1; }
+    window_up || return 1
+    sleep 2
+  done
+  return 1
+}
+
+work=$(mktemp -d)
+begun=$SECONDS
+launch "$work/first" "It works on a Mac" "$in/talk.mov" "$in/face.mp4"
+sleep 12; shot 1-first-launch
+check "the window's program stays up" window_up
+if finished "$work/first" 2 1200; then pass "two videos made after a first launch with download, $((SECONDS - begun)) s"; else fail "videos from the window"; fi
+sleep 2; shot 2-finished
+cp "$work"/first/finished/*.mp4 "$out"/ 2>/dev/null
+cp "$work/first/cache/jobs/problems.log" "$out/problems.log" 2>/dev/null
+cat "$work/first/app.err" 2>/dev/null | tail -40
+pkill -f "$exe"; sleep 3
+check "nothing keeps running after quitting" bash -c "! pgrep -f 'talking-cut mcp'"
+
+mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
+cp "$in/talk.mov" "$work/Dragged in.mov"
+launch "$work/drop" ""; sleep 8
+if swift "$here/drag-file.swift" "$work/Dragged in.mov" "Talking Cut" 2>&1 | tee "$out/drag.txt"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
+sleep 2; shot 3-after-drop
+if finished "$work/drop" 1 400; then pass "the dropped video was made: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
+shot 4-drop-finished
+pkill -f "$exe"; sleep 2
+
+# What a downloaded copy meets: the Mac should refuse it until Open Anyway.
+xattr -w -r com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$app"
+note "Gatekeeper: $(spctl --assess --type execute -vv "$app" 2>&1 | tr '\n' ' ')"
+(open -a "$app" 2>&1 | head -2) & sleep 8; shot 5-downloaded-copy-blocked
+rm -f "$out/engine-now.log"
+exit $bad

@@ -61,6 +61,13 @@ run('git', ['archive', '--format=tar.gz', `--prefix=${name}/`, '-o', path.join(o
 const libraries = readFileSync(path.join(app, 'Contents/Resources/bundled-libraries.txt'), 'utf8').trim();
 const formulae = [...new Set([...libraries.matchAll(/\/Cellar\/([^/]+)\//g)].map((found) => found[1]))].sort();
 const sources = formulae.length ? JSON.parse(output('brew', ['info', '--json=v2', '--formula', ...formulae])).formulae : [];
+// The recipe each library was built with, as Homebrew keeps it beside the library, with its patches and options.
+const recipes = path.join(out, 'homebrew-recipes');
+mkdirSync(recipes);
+for (const keg of new Set([...libraries.matchAll(/(\/\S*\/Cellar\/[^/]+\/[^/]+)\//g)].map((found) => found[1]))) {
+  for (const file of readdirSync(path.join(keg, '.brew'))) cpSync(path.join(keg, '.brew', file), path.join(recipes, file));
+  cpSync(path.join(keg, 'INSTALL_RECEIPT.json'), path.join(recipes, `${path.basename(path.dirname(keg))}-receipt.json`));
+}
 writeFileSync(path.join(out, `${name}-build-info.txt`), [
   `${productName} ${version}, commit ${output('git', ['rev-parse', 'HEAD'])}`,
   output('rustc', ['--version']),

@@ -89,6 +89,19 @@ for file in [*frameworks.glob('*.dylib'), binary]:
         if not system_lib(dep) and not dep.startswith(('@executable_path/../Frameworks/', '@loader_path/', '@rpath/' + file.name)):
             raise RuntimeError(f'Unbundled dependency in {file}: {dep}')
     run('codesign', '--force', '--sign', '-', str(file))
+# Each library's licence texts go with it.
+for source in set(copied.values()):
+    found = re.match(r'(.*/Cellar/([^/]+)/[^/]+)/', str(source))
+    if not found:
+        continue
+    texts = [f for f in Path(found[1]).iterdir()
+             if f.is_file() and re.match(r'(licen[cs]e|copying|copyright|notice|authors)', f.name, re.I)]
+    folder = app / 'Contents/Resources/licenses/homebrew' / found[2]
+    folder.mkdir(parents=True, exist_ok=True)
+    for text in texts:
+        shutil.copyfile(text, folder / text.name)
+    if not any(re.match(r'(licen[cs]e|copying)', f.name, re.I) for f in texts):
+        print(f'No licence text in {found[1]}')
 manifest = app / 'Contents/Resources/bundled-libraries.txt'
 # Write metadata before the final signature so the resource seal remains valid.
 manifest.write_text('\n'.join(f'{name}: {source}' for name, source in sorted(copied.items())) + '\n')
