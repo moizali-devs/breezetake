@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="Talking Cut. Drop a talking video, type a title, get back one that is ready to post." width="100%">
+  <img src="docs/images/banner.png" alt="Breezetake. Drop a talking video, type a title, get back one that is ready to post." width="100%">
 </p>
 
 <p align="center">
@@ -9,9 +9,9 @@
   <a href="LICENSE"><img alt="GPL 3.0 or later" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-ffcd5c"></a>
 </p>
 
-Talking Cut edits talking videos for TikTok and Reels. It takes out the pauses, writes the captions, puts your title at the top and pops up your photos on the words you choose. The new video keeps the size and frame rate of the original (up to 60 fps). It was made for a creator friend who wanted his videos edited without learning an editor.
+Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, writes the captions, puts your title at the top and pops up your photos on the words you choose. The new video keeps the size and frame rate of the original (up to 60 fps). Made by Moiz for a creator friend who wanted his videos edited without learning an editor.
 
-> **Built on [Nuzky](https://github.com/nuzkyapp/nuzky).** The video engine that does the decoding, speech recognition, cutting, drawing and export is Nuzky's work, by Tomáš Mach and contributors, under the GPL. Talking Cut adds a one-button app around it. [Who made what](#who-made-what) has the details. The Nuzky project does not make or support this app.
+> **Built on [Nuzky](https://github.com/nuzkyapp/nuzky).** The video engine that does the decoding, speech recognition, cutting, drawing and export is Nuzky's work, by Tomáš Mach and contributors, under the GPL. Breezetake adds a one-button app around it. [Who made what](#who-made-what) has the details. The Nuzky project does not make or support this app.
 
 <p align="center">
   <img src="docs/images/before-after.gif" alt="The same moment before and after: the finished video has a title, captions and a photo that fades in on the word friends" width="600">
@@ -27,6 +27,7 @@ Talking Cut edits talking videos for TikTok and Reels. It takes out the pauses, 
 | **Places the title** | Centred near the top, broken into even lines, and moved up when it would cover a face. It stays on or fades after 5 seconds. |
 | **Pops up photos** | Drop photos on a video, then click the word where each one appears. JPG, PNG with transparency, HEIC and WebP. |
 | **Keeps the quality** | Same width, height and frame rate, encoded at the engine's highest quality setting. |
+| **Shows it first** | The preview plays your video with the title, captions and photos where they will be, and skips the pauses once they are found. |
 | **Lets you fix words** | Click a word to correct it or hide it. A list of names gets spelled your way. |
 | **Takes several at once** | Drop a whole batch. Each video has its own title, and one that fails does not stop the others. |
 
@@ -34,24 +35,28 @@ It never changes your original videos and photos.
 
 ## How it looks
 
+<p align="center"><img src="docs/images/window.png" alt="The window: a list of two videos, the video with its title over it and its sound below, and the options beside it" width="900"><br><sub>Type the title and see it on the video</sub></p>
+
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/window.png" alt="The window with two videos, their titles and two photos"></td>
-    <td width="50%"><img src="docs/images/place-photos.png" alt="The transcript, with one photo placed on a word and the next one waiting for its word"></td>
+    <td width="50%"><img src="docs/images/place-photos.png" alt="What was said, beside the video. One photo sits on a word and shows in the video, the next waits for its word"></td>
+    <td width="50%"><img src="docs/images/done.png" alt="A finished video, with a switch between Before and After"></td>
   </tr>
   <tr>
-    <td align="center">Drop videos, type titles, add photos</td>
     <td align="center">Click the word where a photo appears</td>
+    <td align="center">Compare before and after</td>
   </tr>
 </table>
 
 ## Using it
 
 1. Drop one or more videos on the window.
-2. Type a title for each, or leave it empty.
+2. Type a title for each, or leave it empty. The preview shows it as you type.
 3. Press **Make my video**. When it is done, **Show in Finder** opens the folder.
 
-**With photos,** drop them on the video's card before or after step 2. Once the pauses are cut, the app shows what you said. Click a word for each photo, choose how long it stays (3 seconds unless you change it), then press **Finish the video**. A video without photos never stops for this.
+**With photos,** drop them on the video before or after step 2. Once the pauses are cut, what you said shows beside the video. Click a word for each photo and see it there, choose how long it stays (3 seconds unless you change it), then press **Finish the video**. A video without photos never stops for this.
+
+On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, and the space bar plays.
 
 <details>
 <summary><b>The rules for photos</b></summary>
@@ -69,9 +74,9 @@ It never changes your original videos and photos.
 
 You need a Mac with an Apple chip (M1 or newer), **macOS 15 or newer** and about 3 GB of free space. Intel Macs do not work.
 
-1. Download the `.dmg` from [Releases](../../releases/latest), open it and drag **Talking Cut** onto Applications.
+1. Download the `.dmg` from [Releases](../../releases/latest), open it and drag **Breezetake** onto Applications.
 2. Open it. The Mac says it cannot check the app. Click **Done**.
-3. Open **System Settings, Privacy & Security**, scroll down to Security and click **Open Anyway** next to Talking Cut.
+3. Open **System Settings, Privacy & Security**, scroll down to Security and click **Open Anyway** next to Breezetake.
 
 You do this once. The Mac asks because the app is signed without a paid Apple developer account and is not notarized by Apple. If you would rather not trust a download, [build it yourself](#build-it).
 
@@ -104,18 +109,21 @@ The window decides nothing about video. It starts the engine as a separate proce
 
 ## Tested
 
-What was measured for version 0.2.0, on real phone clips and on made-up ones:
+What was measured for version 0.3.0, on real phone clips and on made-up ones. Rows marked with an older version were measured then and not again:
 
 | | |
 |---|---|
 | **Length** | Three talking clips of 48, 70 and 82 seconds became 40, 52 and 66 seconds, with no words lost |
 | **Size and rate** | 1080 × 1920 at 30 fps and 2160 × 3840 at 60 fps came out exactly as they went in |
 | **Sound and picture** | Sound offset 0 ms, picture within one frame, checked at 21 cuts (0.1.0) |
-| **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card |
+| **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card (0.2.0) |
+| **Same as before** | Five exports, with all three looks and both cut styles, match 0.2.0 byte for byte |
+| **Preview** | Title and captions sit within 4 pixels of the export on a 1080 wide picture, in all three looks, upright and wide |
+| **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC |
 | **Stop** | Work ends in under half a second, and no half-made file is left behind |
-| **Photos** | Landscape, portrait, very tall, very wide, 108 megapixels, transparent, turned by EXIF and HEIC; on the first word, the last word and two words in a row |
+| **Photos** | Landscape, portrait, very tall, very wide, 108 megapixels, transparent, turned by EXIF and HEIC; on the first word, the last word and two words in a row (0.2.0) |
 | **Bad files** | Damaged videos and photos, silent videos and a crash of the engine each get a plain message, and the rest of the batch goes on |
-| **On a Mac** | The finished disk image, on a GitHub Mac (macOS 15.8, virtual M2 Pro) without Homebrew: first download and two videos in about two minutes, then videos and an iPhone-style HEIC dragged in, placed and finished with real mouse events |
+| **On a Mac** | The finished disk image, on a GitHub Mac (macOS 15.8, virtual M2 Pro) without Homebrew: first download and two videos in about two minutes, then videos and an iPhone-style HEIC dragged in, placed and finished with real mouse events, in light and dark. An HEVC original and a finished video play in the window |
 
 Not tested: a physical Mac, and macOS 26 or newer.
 
@@ -137,7 +145,7 @@ The disk image, the source archive and a list of every bundled library land in `
 
 **On GitHub, without a Mac.** Open Actions, choose **Mac app** and press **Run workflow**. It builds the app and then tests it on a second Mac. It never runs by itself, because Mac minutes on a private repository count tenfold.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) covers working on the code, also on Windows. `cargo test -p talking-cut-pipeline` needs only Rust.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers working on the code, also on Windows. `cargo test -p breezetake-pipeline` needs only Rust.
 
 ## Limits
 
@@ -156,11 +164,11 @@ Videos and photos stay on your computer. There is no account, no tracking and no
 
 **From [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha** ([commit 7473e70](https://github.com/nuzkyapp/nuzky/commit/7473e70)), by Tomáš Mach and contributors: the engine crates listed above with their tests, and everything in `assets/` and `skills/`. That is most of the code here.
 
-**Added or changed in Talking Cut:** the window (`ui/`), the app shell (`src-tauri/`), the pipeline (`crates/pipeline/`), the Mac build and its tests. In the engine, three small changes: HEIC photos stored as one picture are read as photos, a more accurate speech model is on its list, and more weights of TikTok Sans are built in. Nuzky's editor, accounts, AI panel, phone app and updater were taken out. [CHANGELOG.md](CHANGELOG.md) has the dates, and the first commit is Nuzky unchanged, so `git diff` shows every difference.
+**Added or changed in Breezetake:** the window (`ui/`), the app shell (`src-tauri/`), the pipeline (`crates/pipeline/`), the Mac build and its tests. In the engine, three small changes: HEIC photos stored as one picture are read as photos, a more accurate speech model is on its list, and more weights of TikTok Sans are built in. Nuzky's editor, accounts, AI panel, phone app and updater were taken out. [CHANGELOG.md](CHANGELOG.md) has the dates, and the first commit is Nuzky unchanged, so `git diff` shows every difference.
 
 **Also inside:** FFmpeg with x264 and x265, whisper.cpp, ONNX Runtime, Tauri, and [TikTok Sans](https://github.com/tiktok/TikTokSans) under the SIL Open Font License. [docs/third-party.md](docs/third-party.md) lists them with their licences.
 
-**The person in the pictures** is Dianne Glavaš, in "[Stop Performing and Unlock Confidence, Creativity & Calm (Solo Table Theory)](https://www.youtube.com/watch?v=SfmKRW_bSHI)", licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The clip was shortened, cropped to a phone's shape and edited with Talking Cut. She has nothing to do with this app and does not endorse it.
+**The person in the pictures** is Dianne Glavaš, in "[Stop Performing and Unlock Confidence, Creativity & Calm (Solo Table Theory)](https://www.youtube.com/watch?v=SfmKRW_bSHI)", licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The clip was shortened, cropped to a phone's shape and edited with Breezetake. She has nothing to do with this app and does not endorse it.
 
 TikTok and Instagram are trademarks of their owners, who have nothing to do with this app either.
 

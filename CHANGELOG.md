@@ -1,6 +1,17 @@
 # Changelog
 
-Talking Cut is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha.
+Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha.
+
+## 0.3.0, 22 December 2026
+
+- New name: Breezetake, called Talking Cut before. Your settings and the downloaded speech tools are taken over.
+- A new window with the video in the middle. It plays with your title, captions and photos over it, laid out by the same code as the export, and skips the pauses as soon as they are found.
+- A strip shows the sound of the video and what was cut. When a video is done, compare Before and After.
+- Photos and words are placed beside the video. Click a word and the video goes there.
+- Light and dark mode, Mac title bar and menus, keyboard shortcuts, and calm motion when Reduce Motion is on.
+- A new icon and an About panel.
+- The window fits small screens.
+- The way videos are cut, captioned and exported did not change: test exports match 0.2.0 byte for byte.
 
 ## 0.2.0, 22 December 2026
 

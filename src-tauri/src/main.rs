@@ -16,8 +16,8 @@ use breezetake_pipeline::queue::{PhotoStatus, Queue, Status, View};
 use breezetake_pipeline::settings::Settings;
 use serde_json::{Value, json};
 use tauri::{
-    AppHandle, DragDropEvent, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewWindow, Window,
-    WindowEvent,
+    AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, RunEvent, State,
+    WebviewWindow, Window, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
@@ -305,8 +305,14 @@ fn fit_screen(window: &WebviewWindow) -> tauri::Result<()> {
     let size = window.inner_size()?.to_logical::<f64>(monitor.scale_factor());
     let room = LogicalSize::new(area.width - 24.0, area.height - 48.0);
     if size.width > room.width || size.height > room.height {
-        window.set_size(LogicalSize::new(size.width.min(room.width), size.height.min(room.height)))?;
-        window.center()?;
+        let size = LogicalSize::new(size.width.min(room.width), size.height.min(room.height));
+        let corner = monitor.work_area().position.to_logical::<f64>(monitor.scale_factor());
+        window.set_size(size)?;
+        // `center` would still count with the size of before.
+        window.set_position(LogicalPosition::new(
+            corner.x + (area.width - size.width) / 2.0,
+            corner.y + (area.height - size.height) / 4.0,
+        ))?;
     }
     Ok(())
 }

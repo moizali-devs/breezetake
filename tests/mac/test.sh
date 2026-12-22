@@ -85,14 +85,15 @@ mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/fi
 cp "$in/talk.mov" "$work/Dragged in.mov"
 hand() { swift "$here/mouse.swift" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
 video_plays() { # the same spot in the middle of the window twice, a moment apart
-  hand key 49 0; sleep 2; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$work/later.png"; hand key 49 0
-  ! cmp -s "$out/$1.png" "$work/later.png"
+  hand key 49 0; sleep 1; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$out/$1-later.png"; hand key 49 0
+  ! cmp -s "$out/$1.png" "$out/$1-later.png"
 }
-defaults write -g AppleInterfaceStyle Dark
+osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || defaults write -g AppleInterfaceStyle Dark
 # The places below are counted from the nearest corner of the window, which is as large as the screen allows.
-launch "$work/drop" "" "$in/face.mp4"; sleep 8
+launch "$work/drop" "" "$in/face.mp4"; sleep 8; shot 3-one-video-dark
 if hand drag 330 300 "$work/Dragged in.mov"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
 sleep 4; shot 3-video-dropped
+check "an HEVC original plays in the window" video_plays 3-playing
 if hand drag 80 84 "$work/jar-turned.heic"; then pass "a photo was dropped on the first video in the list"; else fail "dropping a photo"; fi
 sleep 5; shot 4-photo-dropped
 check "the app keeps its own copy of the photo" bash -c "ls '$work'/drop/cache/jobs/*-photos/*.heic"

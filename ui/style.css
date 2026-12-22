@@ -193,7 +193,7 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 
 /* Nothing dropped yet. The place to drop a video looks like one. */
 #drop { position: absolute; inset: 0; width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; outline-offset: -8px; border-radius: 20px; }
-.demo { position: relative; left: auto; top: auto; transform: none; height: min(62vh, 520px); aspect-ratio: 9 / 16; container-type: size; border-radius: 22px; transition: transform var(--bounce), box-shadow .3s; }
+.demo { position: relative; left: auto; top: auto; transform: none; height: min(62vh, 520px, 100% - 112px); aspect-ratio: 9 / 16; container-type: size; border-radius: 22px; transition: transform var(--bounce), box-shadow .3s; }
 .demo .words { --u: calc(100cqw / 1080); }
 .person { position: absolute; inset: 0; width: 100%; height: 100%; stroke: none; }
 #drop:hover .demo { transform: translateY(-4px) scale(1.012); }

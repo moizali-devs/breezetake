@@ -96,8 +96,12 @@ async function showFilm(card) {
       $('glow').src = url;
       for (const look of document.querySelectorAll('.look')) look.style.backgroundImage = `url(${url})`;
     });
+  } else if (mode === 'after' && ['whole', 'cut'].includes(was)) {
+    // A video that was just finished starts at its beginning.
+    film.at = Math.min(film.long / 4, 2e6);
+    film.fresh = true;
   } else if (was !== mode) {
-    film.at = mode === 'cut' || (mode === 'after' && was === 'before') ? toCut(source).at
+    film.at = mode === 'cut' || mode === 'after' ? toCut(source).at
       : mode === 'before' && was === 'after' ? sourceOf(film.at) : film.at;
     film.at = Math.min(film.at, film.long - 1);
   }
@@ -665,7 +669,7 @@ function show(next) {
   $('checking').hidden = !checking;
   $('panel-title').textContent = working ? 'Making your video' : checking ? (card.photos.length ? 'Place your photos' : 'Check the words') : 'Your video';
   $('title-part').hidden = $('photo-part').hidden = !open;
-  if (title.of !== card.id) { title.of = card.id; title.value = card.title; }
+  if (title.of !== card.id || (title.value !== card.title && document.activeElement !== title)) { title.of = card.id; title.value = card.title; }
   if (!$('compose').hidden) grow();
   showPhotos(card);
   if (working) showSteps(card); else delete showSteps.key;

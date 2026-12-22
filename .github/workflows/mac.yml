@@ -45,7 +45,8 @@ jobs:
         run: |
           mkdir -p target/release/bundle/clips
           say -o talk.aiff "Here is one thing every creator should know. [[slnc 2500]] Post every day, and check your numbers."
-          ffmpeg -v error -f lavfi -i testsrc2=size=1080x1920:rate=30 -i talk.aiff -shortest -pix_fmt yuv420p target/release/bundle/clips/talk.mov
+          # HEVC, as an iPhone records it.
+          ffmpeg -v error -f lavfi -i testsrc2=size=1080x1920:rate=30 -i talk.aiff -shortest -pix_fmt yuv420p -c:v libx265 -tag:v hvc1 -x265-params log-level=error target/release/bundle/clips/talk.mov
           ffmpeg -v error -ss 2 -t 14 -i assets/sample/spotlight-effect.mp4 -vf "crop=608:1080,scale=1080:1920" -crf 18 target/release/bundle/clips/face.mp4
           # HEIC as an iPhone stores it: Apple's own encoder, in tiles. One is stored turned, with a note to turn it back.
           sips -s format heic tests/mac/photos/hills.jpg --out target/release/bundle/clips/hills.heic
