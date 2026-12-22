@@ -144,10 +144,10 @@ mod tests {
 
     #[test]
     fn names_come_from_the_title_or_the_original() {
-        let source = Path::new("/x/copy_6A.mov");
+        let source = Path::new("/x/clip_7.mov");
         assert_eq!(stem("Start: your brand?", source), "Start your brand");
         assert_eq!(stem("two\nlines", source), "two lines");
-        assert_eq!(stem("  ", source), "copy_6A edited");
+        assert_eq!(stem("  ", source), "clip_7 edited");
         assert_eq!(stem("../../etc", source), "etc");
         assert_eq!(stem("con", source), "con video");
         assert_eq!(stem(&"long ".repeat(60), source).chars().count(), 79);
