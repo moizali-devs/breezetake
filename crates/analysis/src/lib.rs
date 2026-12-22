@@ -1,0 +1,52 @@
+//! Deterministic local editing analysis. Times are half-open microsecond ranges
+//! relative to the media/container origin, or to the supplied timeline audio.
+mod align;
+mod audio;
+mod beats;
+mod boundaries;
+mod captions;
+mod emphasis;
+mod fillers;
+mod ggml;
+mod restarts;
+mod retakes;
+mod scenes;
+mod spectrum;
+mod speech;
+pub mod style;
+mod wav2vec2;
+
+pub use align::{ALIGN_MODELS, AlignModel, Aligner, Heard, align_model};
+pub use audio::{
+    ProgramLoudness, SilenceParams, loudness, loudness_cancellable, program_loudness, program_loudness_cancellable,
+    silences, silences_cancellable,
+};
+pub use beats::{BeatDrop, Beats, Section, beats_cancellable, beats_in};
+pub use boundaries::{align_to_sound, align_words};
+pub use captions::{CaptionGrouping, group_words};
+pub use emphasis::{Energy, Punch, Zoom, emphasis, emphasis_paced, key_words, prepared_word_energy, word_energy};
+pub use fillers::{HESITATION_US, filler_words, hesitations};
+pub use ggml::{check_language, on_abort};
+pub use restarts::{align_transcript, hear_while_recognising};
+pub use retakes::{Attempt, Filler, RetakeGroup, Retakes, Review, retakes, token as word_token};
+pub use scenes::{SceneCut, SceneParams, picture_difference, scene_cuts, scene_cuts_cancellable, scene_cuts_in};
+pub use spectrum::{Hum, Spectrum, Tone, spectrum};
+pub use speech::{
+    AudioSource, Segment, Transcript, Word, hold_recognition, keep_vulkan_fp32, transcribe_by_region,
+    transcribe_with_regions, transcribe_words, transcribe_words_cancellable, use_gpu,
+};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Range {
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+pub fn models_dir() -> std::path::PathBuf {
+    nuzky_engine::data_dir().unwrap_or_else(|| std::env::temp_dir().join("nuzky")).join("models")
+}
+
+/// Silero voice detector shared by desktop, MCP and the analysis CLI.
+pub const VAD_MODEL: &str = "ggml-silero-v5.1.2.bin";

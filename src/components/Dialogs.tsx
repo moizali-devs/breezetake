@@ -1,0 +1,50 @@
+import { useStyle } from "../lib/style";
+import { useEditor } from "../lib/store";
+import { BugReportDialog } from "./BugReportDialog";
+import { ExportDialog } from "./ExportDialog";
+import { HistoryDialog } from "./HistoryDialog";
+import { Launcher } from "./home/Launcher";
+import { NewerProjectDialog } from "./home/NewerProjectDialog";
+import { OpenedDraftDialog } from "./home/OpenedDraftDialog";
+import { ImproveDialog } from "./ImproveDialog";
+import { KeysQuestionDialog } from "./KeysQuestionDialog";
+import { SwitchDialog } from "./home/SwitchConfirm";
+import { ModelQuestionDialog } from "./ModelQuestionDialog";
+import { SettingsDialog } from "./settings/SettingsDialog";
+import { SetupDialog } from "./setup/SetupDialog";
+import { ShareDialog } from "./ShareDialog";
+import { LearnDialog } from "./style/LearnDialog";
+import { TemplateDialog } from "./TemplateDialog";
+import { useTemplate } from "../lib/template";
+import { WhatsNewDialog } from "./WhatsNewDialog";
+import { YoutubeDialog } from "./YoutubeDialog";
+
+export default function Dialogs() {
+  const launcher = useEditor((s) => s.launcherOpen && s.view !== "home");
+  // Learning from videos opens from Your style, the top bar or a toast, anywhere.
+  const learnOpen = useStyle((s) => s.learnOpen);
+  const templateOpen = useTemplate((s) => s.open);
+  return (
+    <>
+      {launcher && <Launcher />}
+      <ExportDialog />
+      <YoutubeDialog />
+      <SetupDialog />
+      {learnOpen && <LearnDialog />}
+      {templateOpen && <TemplateDialog />}
+      <SwitchDialog />
+      <NewerProjectDialog />
+      <ModelQuestionDialog kind="speech" />
+      <ModelQuestionDialog kind="vision" />
+      <ModelQuestionDialog kind="scene" />
+      <OpenedDraftDialog />
+      <BugReportDialog />
+      <ShareDialog />
+      <KeysQuestionDialog />
+      <ImproveDialog />
+      <SettingsDialog />
+      <HistoryDialog />
+      <WhatsNewDialog />
+    </>
+  );
+}

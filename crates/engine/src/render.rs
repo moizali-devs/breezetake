@@ -1,0 +1,2342 @@
+//! Turns a project and a time into a composited frame. Preview and export both use this.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+
+use crate::color::{self, Lut3d};
+use crate::effects::{
+    Pose, framing_at, loop_headroom, looped_at, max_animation_scale, pose_at, source_time, transform_at, transition_at,
+    transition_window,
+};
+use crate::eyes::{Eyes, Found};
+use crate::gpu::{ClipColor, Draw, EffectPass, Fill, Gpu, GpuFault, Image, Layer, Mask, Matte, Reveal, Texels, Vector};
+use crate::matte::Mattes;
+use crate::media::{RgbaFrame, Transfer, VideoDecoder, decode_size, file_key, orient};
+use crate::model::{
+    Adjust, Asset, AssetKind, Background, Clip, ClipContent, Crop, Effect, EffectValue, Lut, MAX_BORDER_WIDTH,
+    MAX_CLIP_EFFECTS, Project, Track, TrackKind, Transform, TransitionKind, key_words, parse_color, spoken_word,
+};
+use crate::plugin_effects::{self, Lookup};
+use crate::text::{TextRenderer, TextStats};
+use crate::worker::{Missed, Patience, STALL, VideoWorker};
+
+const BACKGROUND_SIZE: f32 = 96.0;
+/// Samples per block side when shrinking a frame for the background blur.
+const BLOCK_SAMPLES: usize = 4;
+const BACKGROUND_BLUR_PASSES: usize = 3;
+pub(crate) const BACKGROUND_MAX_RADIUS: f32 = 9.0;
+const BACKGROUND_BRIGHTNESS: f32 = 0.85;
+/// Long side of the blurred copy behind a person, and its strongest blur radius there.
+const BEHIND_SIZE: f32 = 256.0;
+const BEHIND_MAX_RADIUS: f32 = 12.0;
+/// Samples per block side for it: on a plate this large the blur hides that most pixels are skipped.
+const BEHIND_SAMPLES: usize = 2;
+/// A background image is decoded once, at most this many pixels on its longer side.
+const PICTURE_MAX_SIDE: u32 = 2048;
+/// The largest transparent picture converted at its full size to be shrunk by alpha, a 4096 px square logo; a larger
+/// one is scaled like an opaque one, which bounds the memory it takes.
+const ALPHA_SHRINK_MAX_PIXELS: u64 = 4096 * 4096;
+pub(crate) const MAX_TEXT_SCALE: f32 = 8.0;
+const PREFETCH_US: i64 = 1_000_000;
+const IDLE_WORKER: Duration = Duration::from_secs(5);
+/// Blur of a layer's shadow, as a share of the canvas's shorter side.
+const SHADOW_BLUR: f32 = 0.025;
+/// Blur of a cross zoom or a whip at the cut, as a share of the picture's longer side.
+const TRANSITION_BLUR: f32 = 0.012;
+pub(crate) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+pub(crate) type Quad = [[f32; 2]; 4];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wait {
+    /// Use whatever frames are ready (playback).
+    Ready,
+    /// Wait for the exact frame of every layer as long as its decoder works on it (export, stills).
+    Exact,
+    /// As `Exact`, but fail with `FramePending` after this long, so the caller can do other work and ask again
+    /// (the paused preview).
+    Within(Duration),
+}
+
+/// A frame drawn with `Wait::Within` whose video is still decoding; asked again, it comes as soon as it is decoded.
+#[derive(Debug)]
+pub struct FramePending;
+
+impl std::fmt::Display for FramePending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the picture is still decoding")
+    }
+}
+
+impl std::error::Error for FramePending {}
+
+/// A video's decoder gave nothing for `worker::STALL`, with what the person can do about it.
+#[derive(Debug)]
+pub struct DecodeStalled(pub String);
+
+impl std::fmt::Display for DecodeStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DecodeStalled {}
+
+pub struct Renderer {
+    pub(crate) gpu: Gpu,
+    pub(crate) text: TextRenderer,
+    /// Keyed by clip and source path, so a clip relinked to other media gets a fresh decoder.
+    workers: HashMap<(String, String), VideoWorker>,
+    /// Clips shown now or prefetched for the next second, whose decoders other clips must not take.
+    needed: HashSet<String>,
+    blurred: HashMap<(usize, usize), (Image, Image)>,
+    pub(crate) solids: [Image; 3],
+    /// The cache to find preview proxies in; `None` decodes the originals, as export must.
+    proxies: Option<PathBuf>,
+    /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
+    mattes: Option<(Mattes, Pending)>,
+    /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
+    behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
+    /// The measured eyes of clips with eye contact (`crate::eyes`), read beside the mattes.
+    eyes: Option<Eyes>,
+    /// Each frame with its eyes moved, by the frame as decoded, which the entry keeps, and by how far they moved, which
+    /// a trim elsewhere in the take can change, while the frame is drawn.
+    eye_fixed: HashMap<(usize, [u32; 2]), [RgbaFrame; 2]>,
+    /// Background images, upright, by the file as it is now (`media::file_key`), so an image saved again is read again.
+    pictures: HashMap<String, Image>,
+    pub late_layers: u64,
+    /// The user's plugins, whose effects clips may name; `None` draws every clip without its effects.
+    plugins: Option<PathBuf>,
+    /// The LUT library clips' LUTs come from (`color::luts_dir`), and each LUT read from it with its file's size and
+    /// time then; `None` for a file missing or broken.
+    luts: Option<PathBuf>,
+    lut_files: HashMap<String, (Option<LutStamp>, Option<Arc<Lut3d>>)>,
+    gpu_timeout: Duration,
+    /// The device still holds a frame that was stopped. A new one takes seconds to make, which a cancelled export
+    /// should not wait for, so the next frame makes it.
+    stale_gpu: bool,
+    /// The effects drawn in this frame: key, name and file.
+    frame_effects: Vec<(u64, String, String)>,
+    /// Names of the effects the last frame was drawn without, and of all since the renderer started.
+    skipped: Vec<String>,
+    skipped_ever: Vec<String>,
+    /// The share of the frame's width, from the left, drawn without the clips' adjustments; `None` for none.
+    compare: Option<f32>,
+    /// The preview plays the timeline backwards, so each clip reads its file the other way.
+    reverse: bool,
+}
+
+type LutStamp = (u64, Option<std::time::SystemTime>);
+
+/// How long a frame without effects may take on the GPU before the device counts as stuck.
+const FRAME_LIMIT: Duration = Duration::from_secs(60);
+/// The least a frame drawn again without effects may take, on a new device that uploads its textures anew.
+const RETRY_LIMIT: Duration = Duration::from_secs(2);
+/// The longest side of the grid a clip's effects draw on.
+const MAX_EFFECT_SIDE: u32 = 4096;
+
+/// What a renderer draws for a clip with a background whose person matte is not made yet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pending {
+    /// Fails with `MATTE_MISSING`, as export, a saved frame and anything an agent inspects must; a media file
+    /// that is not there or does not decode fails too.
+    Fail,
+    /// The clip as recorded, as the preview shows it until the matte is made; a media file that is not there or
+    /// does not decode draws nothing, as in playback, so the rest of the frame still shows.
+    Original,
+}
+
+struct Placement {
+    /// Its transform's crop is what shows, the pose's `window` included.
+    pose: Pose,
+    size: (f32, f32),
+    text: Option<Image>,
+}
+
+#[derive(Clone, Copy)]
+struct TransitionRole {
+    kind: TransitionKind,
+    progress: f32,
+    incoming: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct VisibleClip<'a> {
+    pub(crate) clip: &'a Clip,
+    transition: Option<TransitionRole>,
+}
+
+pub(crate) fn visible_clips(track: &Track, t_us: i64) -> impl Iterator<Item = VisibleClip<'_>> {
+    let clips = if track.hidden || track.kind == TrackKind::Audio {
+        [None, None]
+    } else if let Some((a, b, transition, progress)) = transition_at(track, t_us) {
+        [(a, false), (b, true)].map(|(clip, incoming)| {
+            Some(VisibleClip { clip, transition: Some(TransitionRole { kind: transition.kind, progress, incoming }) })
+        })
+    } else {
+        [track.clips.iter().find(|c| c.contains(t_us)).map(|clip| VisibleClip { clip, transition: None }), None]
+    };
+    clips.into_iter().flatten()
+}
+
+/// Video clips that come into view within the prefetch window after `t_us`, or playing backwards, before it, each with
+/// the timeline time of the frame they first show.
+fn upcoming(track: &Track, t_us: i64, reverse: bool) -> impl Iterator<Item = (&Clip, i64)> {
+    let video = !track.hidden && track.kind == TrackKind::Video;
+    let main = track.id == crate::edit::MAIN_TRACK;
+    let next = track.clips.iter().skip(1).map(Some).chain([None]);
+    track.clips.iter().zip(next).filter_map(move |(clip, next)| {
+        if reverse {
+            let end = clip.start_us + clip.duration_us;
+            let shown_until = match next {
+                Some(next) if main && next.start_us == end => transition_window(next).map_or(end, |w| w.1),
+                _ => end,
+            };
+            return (video && shown_until <= t_us && shown_until > t_us - PREFETCH_US)
+                .then_some((clip, shown_until - 1));
+        }
+        let start = if main { transition_window(clip).map(|w| w.0).unwrap_or(clip.start_us) } else { clip.start_us };
+        (video && start > t_us && start <= t_us + PREFETCH_US).then_some((clip, clip.start_us))
+    })
+}
+
+fn placement(
+    project: &Project,
+    visible: VisibleClip,
+    t_us: i64,
+    k: f32,
+    text_renderer: &mut TextRenderer,
+) -> Option<Placement> {
+    let clip = visible.clip;
+    let mut pose = pose_at(clip, t_us);
+    if pose.hidden() {
+        return None;
+    }
+    let canvas = &project.canvas;
+    let Pose { transform, reveal, .. } = &mut pose;
+    let mut enlarged = 1.0;
+    let (size, text) = match &clip.content {
+        ClipContent::Media { asset_id, .. } => {
+            let asset = project.asset(asset_id)?;
+            if asset.kind == AssetKind::Audio || asset.width == 0 || asset.height == 0 {
+                return None;
+            }
+            enlarged = headroom(project, clip, asset);
+            transform.scale *= enlarged;
+            (fitted(project, asset), None)
+        }
+        ClipContent::Text { text, style, words, .. } => {
+            let style = style.bounded(canvas);
+            let count = (text.chars().count() as f32 * *reveal).ceil() as usize;
+            let end = text.char_indices().nth(count).map(|(i, _)| i).unwrap_or(text.len());
+            let zoom = visible.transition.map_or(1.0, |t| transition_zoom(t.kind, t.progress, t.incoming));
+            // A power of two keeps the raster through a scale animation. A small preview gets a small raster too:
+            // shrinking text more than twice skips pixels and leaves jagged edges.
+            let scale = 2.0_f32.powf((k * transform.scale * zoom).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
+            let wrap = style.max_width.unwrap_or(canvas.width as f32 * 0.9);
+            // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
+            let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
+            let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
+            let text = text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys);
+            ((text.image.width as f32 / text.scale, text.image.height as f32 / text.scale), Some(text.image))
+        }
+        ClipContent::Shape { kind, style, .. } => (style.bounded(*kind, canvas).size(*kind, transform.scale), None),
+        ClipContent::Graphic { .. } => {
+            let frame = crate::graphics::frame(project, clip)?;
+            transform.x += frame.centre[0] / canvas.width.max(1) as f32 - 0.5;
+            transform.y += frame.centre[1] / canvas.height.max(1) as f32 - 0.5;
+            (frame.size, None)
+        }
+        ClipContent::Adjustment { .. } => return None,
+    };
+    if clip.anim_loop.is_some() {
+        let (rest, looped) = (framing_at(clip, t_us), looped_at(clip, t_us));
+        let grown = looped.transform.scale / rest.scale.max(1e-6) * enlarged;
+        let turned = looped.transform.rotation - rest.rotation;
+        let moved = hold_middle(&rest, size, turned, looped.stretch.map(|side| side * grown));
+        pose.transform.x += moved[0] / canvas.width.max(1) as f32;
+        pose.transform.y += moved[1] / canvas.height.max(1) as f32;
+    }
+    if pose.window != WHOLE {
+        let [left, top, right, bottom] = Crop::visible(pose.transform.crop);
+        let (width, height) = (right - left, bottom - top);
+        pose.shift = [pose.shift[0] * width, pose.shift[1] * height];
+        pose.transform.crop = Some(Crop {
+            left: left + pose.window[0] * width,
+            top: top + pose.window[1] * height,
+            right: 1.0 - (left + pose.window[2] * width),
+            bottom: 1.0 - (top + pose.window[3] * height),
+        });
+    }
+    Some(Placement { pose, size, text })
+}
+
+/// The size of a video or picture fitted inside the canvas, in canvas pixels.
+fn fitted(project: &Project, asset: &Asset) -> (f32, f32) {
+    let canvas = &project.canvas;
+    let fit = (canvas.width as f32 / asset.width as f32).min(canvas.height as f32 / asset.height as f32);
+    (asset.width as f32 * fit, asset.height as f32 * fit)
+}
+
+/// The part of a clip of `size` canvas pixels that the canvas shows where the clip rests, its animations apart, so a lens
+/// or a frame an effect draws stays on the screen while they move the clip: left, top, width and height, 0..1. It keeps
+/// its size while keyframes bring the clip in over the canvas's edge.
+fn frame_on(project: &Project, clip: &Clip, size: (f32, f32), t_us: i64) -> [f32; 4] {
+    let t = framing_at(clip, t_us);
+    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
+    let [origin, right, _, down] = quad(&t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0);
+    let along = |to: [f32; 2], at: [f32; 2]| {
+        let (axis, off) = ([to[0] - origin[0], to[1] - origin[1]], [at[0] - origin[0], at[1] - origin[1]]);
+        (axis[0] * off[0] + axis[1] * off[1]) / (axis[0] * axis[0] + axis[1] * axis[1]).max(1e-6)
+    };
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+    let crop = Crop::visible(t.crop);
+    let side = |to: [f32; 2], low: f32, high: f32| {
+        let at = corners.map(|corner| along(to, corner));
+        let (from, until) = (at.into_iter().fold(f32::INFINITY, f32::min), at.into_iter().fold(f32::MIN, f32::max));
+        let length = (until - from).min(high - low);
+        (from.min(high - length).max(low), length)
+    };
+    let ((left, width), (top, height)) = (side(right, crop[0], crop[2]), side(down, crop[1], crop[3]));
+    [left, top, width, height]
+}
+
+/// How much larger a video or picture is drawn for its loop: 1 without one, and while the canvas shows around it
+/// anyway, at rest or at any of its keyframes, so its size never jumps between two of them.
+fn headroom(project: &Project, clip: &Clip, asset: &Asset) -> f32 {
+    let (Some(looped), ClipContent::Media { transform, .. }) = (clip.anim_loop, &clip.content) else { return 1.0 };
+    let (w, h) = (project.canvas.width as f32, project.canvas.height as f32);
+    let size = fitted(project, asset);
+    let needed = |t: &Transform| {
+        let corners = quad(t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0);
+        let [topleft, _, bottomright, _] = sub_quad(&corners, Crop::visible(t.crop));
+        let covers = t.mask.is_none()
+            && t.rotation.rem_euclid(360.0) < 0.01
+            && topleft.iter().all(|v| *v <= 1.0)
+            && bottomright[0] >= w - 1.0
+            && bottomright[1] >= h - 1.0;
+        let half = [0, 1].map(|axis| (bottomright[axis] - topleft[axis]) / 2.0);
+        let (x, y) = (topleft[0] + half[0], topleft[1] + half[1]);
+        covers.then(|| loop_headroom(looped.kind, [-x, -y, w - x, h - y], half, [w, h]))
+    };
+    if clip.keyframes.is_empty() {
+        return needed(transform).unwrap_or(1.0);
+    }
+    clip.keyframes
+        .iter()
+        .map(|key| needed(&key.transform))
+        .try_fold(1.0_f32, |most, needed| Some(most.max(needed?)))
+        .unwrap_or(1.0)
+}
+
+/// How far a layer of `size` that rests as `rest` moves, in canvas pixels, so that the middle of what its crop leaves
+/// stays where it is while the layer is `grown` times as wide and high and `turned` degrees further about its own middle.
+fn hold_middle(rest: &Transform, size: (f32, f32), turned: f32, grown: [f32; 2]) -> [f32; 2] {
+    let [left, top, right, bottom] = Crop::visible(rest.crop);
+    let middle =
+        [((left + right) / 2.0 - 0.5) * size.0 * rest.scale, ((top + bottom) / 2.0 - 0.5) * size.1 * rest.scale];
+    let turn = |degrees: f32, [x, y]: [f32; 2]| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [x * cos - y * sin, x * sin + y * cos]
+    };
+    let before = turn(rest.rotation, middle);
+    let after = turn(rest.rotation + turned, [middle[0] * grown[0], middle[1] * grown[1]]);
+    [before[0] - after[0], before[1] - after[1]]
+}
+
+/// `shown`, a still of the looping `clip`, as large as the loop draws the clip.
+pub(crate) fn as_looped(project: &Project, clip: &Clip, asset: &Asset, shown: Transform) -> Transform {
+    let grown = headroom(project, clip, asset);
+    let moved = hold_middle(&shown, fitted(project, asset), 0.0, [grown; 2]);
+    let canvas = &project.canvas;
+    Transform {
+        x: shown.x + moved[0] / canvas.width.max(1) as f32,
+        y: shown.y + moved[1] / canvas.height.max(1) as f32,
+        scale: shown.scale * grown,
+        ..shown
+    }
+}
+
+/// Layers visible at `t_us`, bottom to top: the clip, the corners of its visible part and of the whole
+/// layer before the crop, in canvas pixels.
+pub fn layer_bounds(project: &Project, t_us: i64, text: &mut TextRenderer) -> Vec<(String, Quad, Quad)> {
+    let mut bounds = Vec::new();
+    for visible in project.tracks.iter().flat_map(|track| visible_clips(track, t_us)) {
+        let Some(place) = placement(project, visible, t_us, 1.0, text) else { continue };
+        let mut corners = placement_quad(project, &place, 1.0);
+        if let ClipContent::Graphic { .. } = visible.clip.content
+            && let Some(frame) = crate::graphics::frame(project, visible.clip)
+        {
+            let (x, y) = (frame.margin / frame.size.0, frame.margin / frame.size.1);
+            corners = sub_quad(&corners, [x, y, 1.0 - x, 1.0 - y]);
+        }
+        let mut opacity = place.pose.transform.opacity;
+        let mut clip_rect = None;
+        if let Some(role) = visible.transition {
+            (corners, opacity, clip_rect, _) = transition_geometry(
+                corners,
+                opacity,
+                role.kind,
+                role.progress,
+                role.incoming,
+                project.canvas.width,
+                project.canvas.height,
+            );
+        }
+        let rect = clip_rect.unwrap_or([0.0, 0.0, project.canvas.width as f32, project.canvas.height as f32]);
+        let shown = sub_quad(&corners, Crop::visible(place.pose.transform.crop));
+        if opacity > 0.0 && intersects_rect(&shown, rect) {
+            bounds.push((visible.clip.id.clone(), shown, corners));
+        }
+    }
+    bounds
+}
+
+/// The part of a quad between the edges `rect` (left, top, right and bottom in 0..1).
+pub(crate) fn sub_quad(q: &Quad, rect: [f32; 4]) -> Quad {
+    if rect == WHOLE {
+        return *q;
+    }
+    let at = |u: f32, v: f32| std::array::from_fn(|i| q[0][i] + u * (q[1][i] - q[0][i]) + v * (q[3][i] - q[0][i]));
+    let [left, top, right, bottom] = rect;
+    [at(left, top), at(right, top), at(right, bottom), at(left, bottom)]
+}
+
+/// The crop and edge of a layer, or `None` when it shows whole with plain edges.
+fn layer_mask(project: &Project, clip: &Clip, transform: &Transform, k: f32) -> Option<Mask> {
+    let shape = match &clip.content {
+        ClipContent::Media { shape, .. } => shape.clone().unwrap_or_default(),
+        ClipContent::Text { .. }
+        | ClipContent::Adjustment { .. }
+        | ClipContent::Shape { .. }
+        | ClipContent::Graphic { .. } => Default::default(),
+    };
+    let rect = Crop::visible(transform.crop);
+    // A shape always has one, so its quad reaches a pixel past its edge, which is smoothed there.
+    let drawn = matches!(clip.content, ClipContent::Shape { .. });
+    if rect == WHOLE && !drawn && !(shape.radius > 0.0 || shape.border_width > 0.0 || shape.shadow > 0.0) {
+        return None;
+    }
+    let canvas = &project.canvas;
+    // Older project files can bypass session validation when rendered by the CLI.
+    let bounded = |v: f32, max: f32| if v.is_finite() { v.clamp(0.0, max) } else { 0.0 };
+    Some(Mask {
+        rect,
+        radius: bounded(shape.radius, 1.0),
+        border: bounded(shape.border_width, MAX_BORDER_WIDTH * canvas.unit().max(1.0)) * k,
+        border_color: parse_color(&shape.border_color),
+        shadow: bounded(shape.shadow, 1.0),
+        shadow_blur: SHADOW_BLUR * canvas.width.min(canvas.height) as f32 * k,
+    })
+}
+
+fn intersects_rect(corners: &Quad, rect: [f32; 4]) -> bool {
+    let [x0, y0, x1, y1] = rect;
+    if x0 >= x1 || y0 >= y1 {
+        return false;
+    }
+    let rectangle = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let edge = |i: usize, j: usize| [corners[i][1] - corners[j][1], corners[j][0] - corners[i][0]];
+    // Separating axes also reject rotated quads whose bounding box touches the wipe.
+    [[1.0, 0.0], [0.0, 1.0], edge(0, 1), edge(1, 2)].into_iter().all(|axis| {
+        let range = |points: &Quad| {
+            points
+                .iter()
+                .map(|p| p[0] * axis[0] + p[1] * axis[1])
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)))
+        };
+        let (a, b) = (range(corners), range(&rectangle));
+        a.0 < b.1 && b.0 < a.1
+    })
+}
+
+fn placement_quad(project: &Project, place: &Placement, k: f32) -> Quad {
+    let Pose { mut transform, stretch, shift, hinge, .. } = place.pose;
+    let scale = transform.scale * k;
+    let size = (place.size.0 * scale * stretch[0], place.size.1 * scale * stretch[1]);
+    let (cw, ch) = (project.canvas.width as f32, project.canvas.height as f32);
+    // From the layer's middle to the middle of its top edge, which stays where it is while the layer turns about it.
+    let arm = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        (sin * size.1 / 2.0, -cos * size.1 / 2.0)
+    };
+    let (before, after) = (arm(transform.rotation), arm(transform.rotation + hinge));
+    let (sin, cos) = transform.rotation.to_radians().sin_cos();
+    let (x, y) = (shift[0] * size.0, shift[1] * size.1);
+    let moved = (x * cos - y * sin + before.0 - after.0, x * sin + y * cos + before.1 - after.1);
+    transform.x += moved.0 / (cw * k);
+    transform.y += moved.1 / (ch * k);
+    transform.rotation += hinge;
+    quad(&transform, size, cw, ch, k)
+}
+
+fn decode_resolution(project: &Project, clip: &Clip, asset: &Asset, k: f32, max_side: u32) -> (u32, u32) {
+    let base = match clip.content {
+        ClipContent::Media { transform, .. }
+        | ClipContent::Text { transform, .. }
+        | ClipContent::Shape { transform, .. }
+        | ClipContent::Graphic { transform, .. } => transform.scale,
+        ClipContent::Adjustment { .. } => 1.0,
+    };
+    let mut scale = clip.keyframes.iter().map(|key| key.transform.scale).reduce(f32::max).unwrap_or(base);
+    scale *= max_animation_scale(clip) * headroom(project, clip, asset);
+    if project.tracks.iter().filter(|t| t.id == crate::edit::MAIN_TRACK).any(|t| {
+        t.clips.windows(2).any(|pair| {
+            let Some(t) = pair[1].transition_in else { return false };
+            (pair[0].id == clip.id && transition_zoom(t.kind, 1.0, false) > 1.0)
+                || (pair[1].id == clip.id && transition_zoom(t.kind, 0.0, true) > 1.0)
+        })
+    }) {
+        scale *= 2.0;
+    }
+    let fit =
+        (project.canvas.width as f32 / asset.width as f32).min(project.canvas.height as f32 / asset.height as f32);
+    let src = if asset.rotation % 180 == 90 { (asset.height, asset.width) } else { (asset.width, asset.height) };
+    let display = (asset.width as f32 * fit * scale * k, asset.height as f32 * fit * scale * k);
+    decode_size(src, asset.rotation, display, max_side)
+}
+
+impl Renderer {
+    /// Reads the fonts again, after the user added one.
+    pub fn reload_fonts(&mut self) {
+        self.text = TextRenderer::new();
+    }
+
+    pub fn new() -> Result<Self> {
+        Self::with_range(false)
+    }
+
+    /// `hdr` draws HLG BT.2020 frames of 16-bit RGBA for an HDR export (`Gpu::with_range`); HDR footage keeps its light
+    /// and SDR sits at reference white. The preview always draws SDR.
+    pub fn with_range(hdr: bool) -> Result<Self> {
+        Ok(Self {
+            gpu: Gpu::with_range(hdr)?,
+            text: TextRenderer::new(),
+            workers: HashMap::new(),
+            needed: HashSet::new(),
+            blurred: HashMap::new(),
+            solids: [[0, 0, 0, 0], [0, 0, 0, 255], [255; 4]].map(|c| Image::new(1, 1, Arc::new(c.to_vec()))),
+            proxies: None,
+            mattes: None,
+            behind: HashMap::new(),
+            eyes: None,
+            eye_fixed: HashMap::new(),
+            pictures: HashMap::new(),
+            late_layers: 0,
+            plugins: plugin_effects::plugins_dir(),
+            luts: color::luts_dir(),
+            lut_files: HashMap::new(),
+            gpu_timeout: Duration::from_secs(10),
+            stale_gpu: false,
+            frame_effects: Vec::new(),
+            skipped: Vec::new(),
+            skipped_ever: Vec::new(),
+            compare: None,
+            reverse: false,
+        })
+    }
+
+    /// Whether the timeline plays backwards in the preview, so decoders read ahead towards the start.
+    pub fn set_reverse(&mut self, reverse: bool) {
+        self.reverse = reverse;
+    }
+
+    /// Draws the share of the frame's width `split` from the left without the clips' adjustments, so the preview
+    /// shows the picture before and after them side by side. Only the preview sets it; an export never does.
+    pub fn set_compare(&mut self, split: Option<f32>) {
+        self.compare = split.filter(|s| s.is_finite()).map(|s| s.clamp(0.0, 1.0));
+    }
+
+    /// Where the plugins whose effects clips name are; Nuzky's own data folder unless set.
+    pub fn use_plugins(&mut self, dir: Option<PathBuf>) {
+        self.plugins = dir;
+    }
+
+    /// Where the LUTs clips name are; Nuzky's own LUT library unless set.
+    pub fn use_luts(&mut self, dir: Option<PathBuf>) {
+        self.luts = dir;
+        self.lut_files.clear();
+    }
+
+    /// How long a frame with plugin effects may take on the GPU before they count as broken: 10 s unless set.
+    pub fn set_gpu_timeout(&mut self, timeout: Duration) {
+        self.gpu_timeout = timeout;
+    }
+
+    /// The effects the last frame was drawn without, missing or broken, by name.
+    pub fn skipped_effects(&self) -> &[String] {
+        &self.skipped
+    }
+
+    /// Every effect a frame of this renderer was drawn without, as an export reports it.
+    pub fn effects_drawn_without(&self) -> &[String] {
+        &self.skipped_ever
+    }
+
+    #[doc(hidden)]
+    pub fn lose_gpu(&self) {
+        self.gpu.lose_device();
+    }
+
+    /// Makes the GPU act as if it never finished the next `frames` frames, as a hung driver would.
+    #[doc(hidden)]
+    pub fn hang_gpu(&mut self, frames: u32) {
+        self.gpu.hung_frames = frames;
+    }
+
+    fn skip(&mut self, name: String) {
+        if !self.skipped.contains(&name) {
+            self.skipped.push(name.clone());
+        }
+        if !self.skipped_ever.contains(&name) {
+            self.skipped_ever.push(name);
+        }
+    }
+
+    /// The clip's effects that draw on this computer; the others are skipped by name. `size` is the clip's in canvas
+    /// pixels, `frame` the part of it the canvas shows, `scale` its transform's, and `k` output pixels per canvas pixel.
+    #[allow(clippy::too_many_arguments)]
+    fn effect_passes(
+        &mut self,
+        clip: &Clip,
+        transition: Option<Effect>,
+        size: (f32, f32),
+        frame: [f32; 4],
+        scale: f32,
+        k: f32,
+        t_us: i64,
+    ) -> Vec<EffectPass> {
+        // Their grid does not depend on the output, so the preview shows what the export does, only smaller. A clip
+        // scaled up gets a finer one, in powers of two so a zoom does not make new textures every frame.
+        let finer = 2f32.powf(scale.clamp(1.0, 4.0).log2().ceil());
+        let side =
+            (MAX_EFFECT_SIDE.min(self.gpu.max_texture_dimension()) as f32 / (size.0.max(size.1) * finer)).min(1.0);
+        let texels = |n: f32| (n.round() as u32).max(1);
+        let grid = [texels(size.0 * finer * side), texels(size.1 * finer * side)];
+        let shown = [(size.0 * scale * k).ceil() as u32, (size.1 * scale * k).ceil() as u32].map(|n| n.max(1));
+        let mut passes = Vec::new();
+        for effect in clip.effects.iter().take(MAX_CLIP_EFFECTS).chain(&transition) {
+            let name = plugin_effects::display_name(effect);
+            let found = plugin_effects::find(self.plugins.as_deref(), &effect.plugin, &effect.effect);
+            let Some(Lookup::Ready(loaded)) = found else {
+                self.skip(name);
+                continue;
+            };
+            if let Err(why) = self.gpu.prepare_effect(loaded.key, &loaded.shader) {
+                plugin_effects::mark_broken(loaded.key, &format!("effects/{}.wgsl: {why}", effect.effect));
+                self.skip(name);
+                continue;
+            }
+            passes.push(EffectPass {
+                key: loaded.key,
+                size: [size.0, size.1],
+                grid,
+                shown,
+                time: (t_us - clip.start_us).max(0) as f32 / 1e6,
+                duration: clip.duration_us.max(0) as f32 / 1e6,
+                seed: plugin_effects::seed(&clip.id),
+                frame,
+                params: loaded.def.pack(&effect.params),
+            });
+            self.frame_effects.push((loaded.key, name, format!("effects/{}.wgsl", effect.effect)));
+        }
+        passes
+    }
+
+    /// Draws the frame, failing within the frame's limit or soon after `stop`. When the GPU fails on it the device is
+    /// replaced, and a frame with effects marks them broken for every renderer and is drawn again without them.
+    fn composite(
+        &mut self,
+        w: u32,
+        h: u32,
+        background: [f32; 4],
+        draws: &mut [Draw],
+        stop: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        let effects = !self.frame_effects.is_empty();
+        let limit = if effects { self.gpu_timeout } else { FRAME_LIMIT };
+        self.gpu.compare = self.compare.map_or(0.0, |split| split * w as f32);
+        let error = match self.gpu.render_within(w, h, background, draws, Some(limit), stop) {
+            Err(error) if error.downcast_ref::<GpuFault>().is_some() => error,
+            done => return done,
+        };
+        if matches!(error.downcast_ref(), Some(GpuFault::Stopped)) {
+            self.stale_gpu = true;
+            return Err(error);
+        }
+        self.renew_gpu()?;
+        if !effects {
+            return Err(error);
+        }
+        log::error!("Drawing a frame failed on the GPU: {error:#}");
+        for (key, name, file) in std::mem::take(&mut self.frame_effects) {
+            plugin_effects::mark_broken(key, &format!("{file}: {error}"));
+            self.skip(name);
+        }
+        for draw in draws.iter_mut() {
+            match draw {
+                Draw::Layer(layer) | Draw::Adjustment(layer) => layer.effects.clear(),
+                Draw::Transition(pair) => pair.iter_mut().for_each(|layer| layer.effects.clear()),
+            }
+        }
+        // A GPU still stuck must not hold the preview or the export either.
+        let retried = self.gpu.render_within(w, h, background, draws, Some(self.gpu_timeout.max(RETRY_LIMIT)), stop);
+        if retried.as_ref().is_err_and(|error| error.downcast_ref::<GpuFault>().is_some()) {
+            self.renew_gpu()?;
+        }
+        retried
+    }
+
+    /// A new device for one busy with a frame it failed on.
+    fn renew_gpu(&mut self) -> Result<()> {
+        let mut fresh = Gpu::with_range(self.gpu.is_hdr())?;
+        fresh.hung_frames = self.gpu.hung_frames;
+        fresh.compare = self.gpu.compare;
+        let old = std::mem::replace(&mut self.gpu, fresh);
+        // A device stuck on a shader may block while it is dropped; the frame does not wait for it.
+        std::thread::Builder::new().name("gpu-end".into()).spawn(move || drop(old)).ok();
+        Ok(())
+    }
+
+    /// Reads person mattes and measured eyes from `cache_dir`. Without it a clip with a background fails with
+    /// `MATTE_MISSING`, and one with eye contact with `EYES_MISSING`.
+    pub fn use_mattes(&mut self, cache_dir: PathBuf, pending: Pending) {
+        self.eyes = Some(Eyes::new(cache_dir.clone()));
+        self.mattes = Some((Mattes::new(cache_dir), pending));
+    }
+
+    /// Decodes each file's preview proxy (`crate::proxy`) from `cache_dir` once it is made. For the preview
+    /// only: export keeps a renderer without, so it reads the originals.
+    pub fn use_proxies(&mut self, cache_dir: PathBuf) {
+        self.proxies = Some(cache_dir);
+    }
+
+    pub fn adapter_name(&self) -> &str {
+        &self.gpu.adapter_name
+    }
+
+    /// Live video decoder threads, for diagnostics.
+    pub fn decoders(&self) -> usize {
+        self.workers.len()
+    }
+
+    /// Text layouts and paints so far, for diagnostics.
+    pub fn text_stats(&self) -> TextStats {
+        self.text.stats()
+    }
+
+    pub fn max_texture_dimension(&self) -> u32 {
+        self.gpu.max_texture_dimension()
+    }
+
+    /// Renders the timeline at `t_us` into `out_w`×`out_h` straight RGBA.
+    pub fn render(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        out_w: u32,
+        out_h: u32,
+        wait: Wait,
+        playing: bool,
+    ) -> Result<Vec<u8>> {
+        self.render_until(project, t_us, out_w, out_h, wait, playing, &AtomicBool::new(false))
+    }
+
+    /// `render` that stops waiting for the GPU soon after `stop` is set, as an export's cancel does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_until(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        out_w: u32,
+        out_h: u32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        if self.stale_gpu {
+            self.renew_gpu()?;
+            self.stale_gpu = false;
+        }
+        self.drop_stale_workers(project);
+        self.needed.clear();
+        self.skipped.clear();
+        self.frame_effects.clear();
+        for track in &project.tracks {
+            let visible = visible_clips(track, t_us).map(|v| v.clip);
+            self.needed.extend(
+                visible.chain(upcoming(track, t_us, self.reverse).map(|(clip, _)| clip)).map(|clip| clip.id.clone()),
+            );
+        }
+        let canvas = &project.canvas;
+        let k = out_w as f32 / canvas.width.max(1) as f32;
+        let mut draws = Vec::new();
+        let mut blur_used = Vec::new();
+        self.keep_pictures(project);
+        for track in &project.tracks {
+            let mut visible = visible_clips(track, t_us);
+            let Some(first) = visible.next() else { continue };
+            if let Some(transition) = first.transition {
+                let p = transition.progress;
+                let mut pair = [None, None];
+                let mut crops = [WHOLE; 2];
+                for (index, visible) in std::iter::once(first).chain(visible).enumerate() {
+                    let mut layer = self.layer_for(project, visible, t_us, k, wait, playing, stop)?;
+                    if let (Some(layer), Some(role)) = (&mut layer, visible.transition) {
+                        apply_transition(layer, role.kind, role.progress, role.incoming, out_w, out_h);
+                    }
+                    pair[index] = layer;
+                    crops[index] = Crop::visible(framing_at(visible.clip, t_us).crop);
+                }
+                if canvas.background_blur > 0.0 {
+                    let backgrounds = [0, 1].map(|i| match &pair[i] {
+                        Some(layer) => {
+                            self.background(layer, crops[i], canvas.background_blur, out_w, out_h, &mut blur_used)
+                        }
+                        None => solid(&self.solids[0], out_w, out_h),
+                    });
+                    draws.push(Draw::Transition(backgrounds));
+                }
+                if matches!(transition.kind, TransitionKind::FadeBlack | TransitionKind::FadeWhite) {
+                    let index = if transition.kind == TransitionKind::FadeWhite { 2 } else { 1 };
+                    let mut colour = solid(&self.solids[index], out_w, out_h);
+                    colour.opacity = 1.0 - (2.0 * p - 1.0).abs();
+                    pair[if p < 0.5 { 1 } else { 0 }] = Some(colour);
+                }
+                draws.push(Draw::Transition(
+                    pair.map(|layer| layer.unwrap_or_else(|| solid(&self.solids[0], out_w, out_h))),
+                ));
+                let over = over_transition(transition.kind, p, t_us);
+                if let Some(layer) = over.and_then(|over| self.adjustment_for(project, &over, t_us, k, out_w, out_h)) {
+                    draws.push(Draw::Adjustment(layer));
+                }
+            } else if matches!(first.clip.content, ClipContent::Adjustment { .. }) {
+                if let Some(layer) = self.adjustment_for(project, first.clip, t_us, k, out_w, out_h) {
+                    draws.push(Draw::Adjustment(layer));
+                }
+            } else if let Some(layer) = self.layer_for(project, first, t_us, k, wait, playing, stop)? {
+                if track.id == crate::edit::MAIN_TRACK && canvas.background_blur > 0.0 {
+                    draws.push(Draw::Layer(self.background(
+                        &layer,
+                        Crop::visible(framing_at(first.clip, t_us).crop),
+                        canvas.background_blur,
+                        out_w,
+                        out_h,
+                        &mut blur_used,
+                    )));
+                }
+                draws.push(Draw::Layer(layer));
+            }
+        }
+        // The decoders of this frame stay in use however long another of its layers took to decode.
+        let drawn = Instant::now();
+        for ((clip_id, _), worker) in &mut self.workers {
+            if self.needed.contains(clip_id) {
+                worker.last_used = drawn;
+            }
+        }
+        if playing {
+            self.prefetch(project, t_us, k);
+        }
+        self.blurred.retain(|key, _| blur_used.contains(key));
+        let behind_used: Vec<(usize, usize)> = draws
+            .iter()
+            .flat_map(|draw| match draw {
+                Draw::Layer(layer) | Draw::Adjustment(layer) => std::slice::from_ref(layer),
+                Draw::Transition(pair) => &pair[..],
+            })
+            .filter_map(|layer| {
+                let matte = layer.matte.as_ref().filter(|m| matches!(m.fill, Fill::Footage(_)))?;
+                Some((Arc::as_ptr(&layer.image.data) as usize, Arc::as_ptr(&matte.alpha.data) as usize))
+            })
+            .collect();
+        self.behind.retain(|key, _| behind_used.contains(&(key.0, key.1)));
+        let drawn: HashSet<usize> = draws
+            .iter()
+            .flat_map(|draw| match draw {
+                Draw::Layer(layer) | Draw::Adjustment(layer) => std::slice::from_ref(layer),
+                Draw::Transition(pair) => &pair[..],
+            })
+            .map(|layer| Arc::as_ptr(&layer.image.data) as usize)
+            .collect();
+        self.eye_fixed.retain(|_, [_, fixed]| drawn.contains(&(Arc::as_ptr(&fixed.data) as usize)));
+        self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop)
+    }
+
+    /// Decoders of removed or relinked clips go at once, others after idling. Runs before drawing,
+    /// so a frame that fails on unreadable media still releases them.
+    fn drop_stale_workers(&mut self, project: &Project) {
+        if self.workers.is_empty() {
+            return;
+        }
+        let current: HashSet<(&str, &str)> = project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| match &c.content {
+                ClipContent::Media { asset_id, .. } => Some((c.id.as_str(), project.asset(asset_id)?.path.as_str())),
+                ClipContent::Text { .. }
+                | ClipContent::Adjustment { .. }
+                | ClipContent::Shape { .. }
+                | ClipContent::Graphic { .. } => None,
+            })
+            .collect();
+        let stale: Vec<VideoWorker> = self
+            .workers
+            .extract_if(|(clip_id, path), w| {
+                w.last_used.elapsed() >= IDLE_WORKER || !current.contains(&(clip_id.as_str(), path.as_str()))
+            })
+            .map(|(_, worker)| worker)
+            .collect();
+        // One stuck reading a file that stopped answering takes seconds to let go; the frame does not wait for it.
+        if !stale.is_empty() {
+            std::thread::Builder::new().name("video-decode-end".into()).spawn(move || drop(stale)).ok();
+        }
+    }
+
+    /// The blurred copy of `layer` behind it, of the part of it `rect` its own crop leaves. An entry or exit that uncovers
+    /// the layer brings the copy in as much as it shows of it, rather than moving it along.
+    fn background(
+        &mut self,
+        layer: &Layer,
+        rect: [f32; 4],
+        strength: f32,
+        w: u32,
+        h: u32,
+        used: &mut Vec<(usize, usize)>,
+    ) -> Layer {
+        let radius = (1.0 + strength.clamp(0.0, 1.0) * (BACKGROUND_MAX_RADIUS - 1.0)).round() as usize;
+        let key = (Arc::as_ptr(&layer.image.data) as usize, radius);
+        used.push(key);
+        let image = self
+            .blurred
+            .entry(key)
+            .or_insert_with(|| (layer.image.clone(), small_image(&layer.image, radius)))
+            .1
+            .clone();
+        let (iw, ih) =
+            if layer.uv_rotation % 180 == 90 { (image.height, image.width) } else { (image.width, image.height) };
+        // A cropped layer's visible part covers the canvas, so nothing cut off shows behind it.
+        let area = |[left, top, right, bottom]: [f32; 4]| (right - left) * (bottom - top);
+        let uncovered = layer.mask.map_or(1.0, |mask| area(mask.rect) / area(rect).max(1e-6)).min(1.0);
+        let (sw, sh) = (iw as f32 * (rect[2] - rect[0]), ih as f32 * (rect[3] - rect[1]));
+        let cover = (w as f32 / sw).max(h as f32 / sh);
+        let size = (iw as f32 * cover, ih as f32 * cover);
+        // The whole picture moves so the middle of the visible part sits in the middle of the canvas.
+        let offset = Transform {
+            x: (0.5 - (rect[0] + rect[2]) / 2.0) * size.0 / w as f32,
+            y: (0.5 - (rect[1] + rect[3]) / 2.0) * size.1 / h as f32,
+            ..Transform::default()
+        };
+        let mask = (rect != WHOLE).then_some(Mask {
+            rect,
+            radius: 0.0,
+            border: 0.0,
+            border_color: [0.0; 4],
+            shadow: 0.0,
+            shadow_blur: 0.0,
+        });
+        Layer {
+            image,
+            corners: quad(&offset, size, w as f32, h as f32, 1.0),
+            uv_rotation: layer.uv_rotation,
+            mirror: layer.mirror,
+            opacity: layer.opacity * uncovered,
+            adjust: layer.adjust,
+            blur: 0.0,
+            clip: layer.clip,
+            reveal: layer.reveal,
+            transfer: layer.transfer,
+            mask,
+            shape_mask: None,
+            matte: None,
+            effects: Vec::new(),
+            color: layer.color.clone(),
+            vector: None,
+        }
+    }
+
+    fn prefetch(&mut self, project: &Project, t_us: i64, k: f32) {
+        let reverse = self.reverse;
+        for (clip, first) in project.tracks.iter().flat_map(|track| upcoming(track, t_us, reverse)) {
+            let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+            let Some(asset) =
+                project.asset(asset_id).filter(|a| a.kind != AssetKind::Audio && a.width > 0 && a.height > 0)
+            else {
+                continue;
+            };
+            let size = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
+            let backward = crate::retime::Retime::of(clip).is_some_and(|map| map.reverse()) != reverse;
+            self.worker(&clip.id, &asset.path, false)
+                .get(source_time(clip, first).min((asset.duration_us - 1).max(0)), size, false, None, backward)
+                .ok();
+        }
+    }
+
+    /// The clip's decoder. A clip without one takes over the most recently used decoder of the same
+    /// file that no needed clip uses, so a file cut into many pieces does not open one per piece,
+    /// and the next piece usually continues where the previous one stopped.
+    /// A decoder reads the file's proxy once there is one. One made before switches only when `switch`
+    /// (a paused frame): a new decoder has no frame ready at once, so playback would miss the clip.
+    fn worker(&mut self, clip_id: &str, path: &str, switch: bool) -> &mut VideoWorker {
+        let key = (clip_id.to_owned(), path.to_owned());
+        let proxy = self.proxies.as_deref().and_then(|dir| crate::proxy::ready(dir, Path::new(path)));
+        // Only the preview reads proxies, and it jumps around; export reads straight through.
+        let preview = self.proxies.is_some();
+        let hdr = self.gpu.is_hdr();
+        let spawn = |proxy: Option<PathBuf>| match proxy {
+            Some(proxy) => VideoWorker::spawn_proxy(proxy),
+            None if preview => VideoWorker::spawn_for_seeking(PathBuf::from(path)),
+            None if hdr => VideoWorker::spawn_deep(PathBuf::from(path)),
+            None => VideoWorker::spawn(PathBuf::from(path)),
+        };
+        if !self.workers.contains_key(&key) {
+            let idle = self
+                .workers
+                .iter()
+                .filter(|((id, p), _)| p == path && !self.needed.contains(id))
+                .max_by_key(|(_, w)| w.last_used)
+                .map(|(k, _)| k.clone());
+            let worker = match idle {
+                Some(idle) => self.workers.remove(&idle).unwrap(),
+                None => spawn(proxy.clone()),
+            };
+            self.workers.insert(key.clone(), worker);
+        }
+        let worker = self.workers.get_mut(&key).unwrap();
+        if switch && worker.proxy != proxy {
+            let old = std::mem::replace(worker, spawn(proxy));
+            // Its thread may be in the middle of a long seek in the original; the frame does not wait for it.
+            std::thread::Builder::new().name("video-decode-end".into()).spawn(move || drop(old)).ok();
+        }
+        worker
+    }
+
+    /// What the adjustment layer `clip` does to the picture drawn below it at `t_us`, as a layer covering the output
+    /// that the GPU draws from that picture; `None` while it changes nothing.
+    fn adjustment_for(&mut self, project: &Project, clip: &Clip, t_us: i64, k: f32, w: u32, h: u32) -> Option<Layer> {
+        let ClipContent::Adjustment { adjust, lut } = &clip.content else { return None };
+        let opacity = transform_at(clip, t_us).0.opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return None;
+        }
+        let canvas = (project.canvas.width as f32, project.canvas.height as f32);
+        let effects = self.effect_passes(clip, None, canvas, [0.0, 0.0, 1.0, 1.0], 1.0, k, t_us);
+        let color = ClipColor { log: None, lut: self.lut(lut) };
+        if *adjust == Adjust::default() && color.lut.is_none() && effects.is_empty() {
+            return None;
+        }
+        let mut layer = solid(&self.solids[0], w, h);
+        (layer.opacity, layer.adjust, layer.effects, layer.color) = (opacity, *adjust, effects, color);
+        Some(layer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layer_for(
+        &mut self,
+        project: &Project,
+        visible: VisibleClip,
+        t_us: i64,
+        k: f32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+    ) -> Result<Option<Layer>> {
+        let clip = visible.clip;
+        let Some(place) = placement(project, visible, t_us, k, &mut self.text) else { return Ok(None) };
+        let corners = placement_quad(project, &place, k);
+        let Placement { pose: Pose { transform, blur, .. }, size, text } = place;
+        let mut matte = None;
+        let mut effects = Vec::new();
+        let mut color = ClipColor::default();
+        let mut vector = None;
+        let (image, (rotation, mirror), adjust, transfer) = match &clip.content {
+            ClipContent::Media { asset_id, adjust, background, eye_contact, log, lut, .. } => {
+                let Some(asset) = project.asset(asset_id) else { return Ok(None) };
+                // A stable conversion size avoids flushing the decoder queue on every animation frame.
+                let decoded = decode_resolution(project, clip, asset, k, self.gpu.max_texture_dimension());
+                let source_t = if asset.kind == AssetKind::Image {
+                    0
+                } else {
+                    source_time(clip, t_us).min((asset.duration_us - 1).max(0))
+                };
+                let backward = crate::retime::Retime::of(clip).is_some_and(|map| map.reverse()) != self.reverse;
+                let patience = match wait {
+                    Wait::Ready => None,
+                    Wait::Exact => Some(Patience { stop, within: None }),
+                    Wait::Within(within) => Some(Patience { stop, within: Some(within) }),
+                };
+                let worker = self.worker(&clip.id, &asset.path, patience.is_some());
+                let got = worker.get(source_t, decoded, playing, patience, backward);
+                if patience.is_some()
+                    && let Some(error) = worker.error()
+                {
+                    if matches!(self.mattes, Some((_, Pending::Original))) {
+                        return Ok(None);
+                    }
+                    bail!("Cannot decode {}: {error}", asset.path);
+                }
+                let frame = match got {
+                    Ok(frame) => frame,
+                    Err(Missed::Stopped) => bail!("CANCELLED: stopped while {} was decoding", asset.name),
+                    Err(Missed::Pending) => return Err(FramePending.into()),
+                    Err(Missed::Stalled) => {
+                        return Err(DecodeStalled(format!(
+                            "{} stopped decoding at {:.2} s: no picture came for {} s. If the file is on an external, \
+                             network or cloud drive, copy it to this computer, then try again.",
+                            asset.name,
+                            source_t as f64 / 1e6,
+                            STALL.as_secs()
+                        ))
+                        .into());
+                    }
+                };
+                if playing && !worker.exact {
+                    self.late_layers += 1;
+                }
+                let Some(mut frame) = frame else { return Ok(None) };
+                if *eye_contact && asset.kind == AssetKind::Video {
+                    frame = self.eyes_for(project, asset, source_t, frame)?;
+                }
+                if !background.is_none() {
+                    matte = self.matte_for(project, asset, source_t, &frame, background, size)?;
+                }
+                let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data) };
+                let glitch = visible.transition.and_then(transition_glitch);
+                let on_canvas = frame_on(project, clip, size, t_us);
+                effects = self.effect_passes(clip, glitch, size, on_canvas, transform.scale, k, t_us);
+                color = ClipColor { log: color::log_conversion(*log), lut: self.lut(lut) };
+                // A log profile says how the picture encodes light, whatever its file's metadata claims.
+                let transfer = if log.is_none() { frame.transfer } else { Transfer::Sdr };
+                (image, (asset.rotation, asset.mirror), *adjust, transfer)
+            }
+            ClipContent::Text { .. } => {
+                let Some(text) = text else { return Ok(None) };
+                (text, (0, false), Adjust::default(), Transfer::Sdr)
+            }
+            ClipContent::Graphic { .. } => {
+                let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
+                let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
+                let Some(image) = crate::graphics::picture(project, clip, t_us, wanted.min(fits)) else {
+                    return Ok(None);
+                };
+                (image, (0, false), Adjust::default(), Transfer::Sdr)
+            }
+            ClipContent::Shape { kind, style, .. } => {
+                let style = style.bounded(*kind, &project.canvas);
+                vector = Some(Vector {
+                    kind: *kind,
+                    fill: style.fill.as_deref().map_or([0.0; 4], parse_color),
+                    stroke: parse_color(&style.stroke_color),
+                    stroke_width: style.stroke_width * k,
+                    radius: style.radius,
+                });
+                (self.solids[0].clone(), (0, false), Adjust::default(), Transfer::Sdr)
+            }
+            ClipContent::Adjustment { .. } => return Ok(None),
+        };
+        let mut layer = Layer {
+            image,
+            corners,
+            uv_rotation: rotation,
+            mirror,
+            opacity: transform.opacity,
+            adjust,
+            blur: 0.0,
+            clip: None,
+            reveal: None,
+            transfer,
+            mask: layer_mask(project, clip, &transform, k),
+            shape_mask: transform.mask,
+            matte,
+            effects,
+            color,
+            vector,
+        };
+        // A shape is drawn, not sampled, so there is no picture to blur and it only fades.
+        if layer.vector.is_none() {
+            layer.blur = blur * long_side(&layer);
+        }
+        Ok(Some(layer))
+    }
+
+    /// The clip's LUT from the LUT library, read again only when its file changes; `None` draws the clip without
+    /// it while the file is missing or broken, as `color::missing_luts` reports.
+    fn lut(&mut self, lut: &Lut) -> Option<(Arc<Lut3d>, f32)> {
+        let Lut::File { id, strength, .. } = lut else { return None };
+        let file = self.luts.as_deref().and_then(|dir| color::lut_file(dir, id))?;
+        let stamp = std::fs::metadata(&file).ok().map(|m| (m.len(), m.modified().ok()));
+        let loaded = match self.lut_files.get(id).filter(|(was, _)| *was == stamp) {
+            Some((_, loaded)) => loaded.clone(),
+            None => {
+                let loaded = stamp.and_then(|_| match color::read_cube(&file) {
+                    Ok(lut) => Some(Arc::new(lut)),
+                    Err(why) => {
+                        log::warn!("Drawing without the LUT {id}: {why}");
+                        None
+                    }
+                });
+                self.lut_files.insert(id.clone(), (stamp, loaded.clone()));
+                loaded
+            }
+        };
+        loaded.map(|lut| (lut, strength.clamp(0.0, 1.0)))
+    }
+
+    /// `frame` with its eyes turned back towards the lens (`crate::eyes`); as recorded while they are not measured,
+    /// when the renderer may.
+    fn eyes_for(&mut self, project: &Project, asset: &Asset, source_t: i64, frame: RgbaFrame) -> Result<RgbaFrame> {
+        let shown = crate::eyes::shown_of(project, asset);
+        let found =
+            self.eyes.as_mut().map_or(Found::Missing, |eyes| eyes.find(&asset.path, &shown, source_t, frame.t_us));
+        let (eyes, reference) = match found {
+            Found::Eyes(eyes, reference) => (eyes, reference),
+            Found::Nothing => return Ok(frame),
+            Found::Missing if matches!(self.mattes, Some((_, Pending::Original))) => return Ok(frame),
+            Found::Missing => bail!(
+                "EYES_MISSING: the eyes in {} at {:.2} s are not measured yet",
+                asset.name,
+                frame.t_us as f64 / 1e6
+            ),
+        };
+        let Some(shifts) = crate::eyes::shifts(&eyes, &reference) else { return Ok(frame) };
+        let key = (Arc::as_ptr(&frame.data) as usize, shifts.map(f32::to_bits));
+        if let Some([_, fixed]) = self.eye_fixed.get(&key) {
+            return Ok(fixed.clone());
+        }
+        let fixed = crate::eyes::correct(&frame, &eyes, shifts, asset.rotation, asset.mirror);
+        self.eye_fixed.insert(key, [frame, fixed.clone()]);
+        Ok(fixed)
+    }
+
+    /// The person of `frame` and what shows behind them, for a layer of upright `size`; `None` draws the frame as
+    /// recorded while its matte is not made, when the renderer may.
+    fn matte_for(
+        &mut self,
+        project: &Project,
+        asset: &Asset,
+        source_t: i64,
+        frame: &RgbaFrame,
+        background: &Background,
+        size: (f32, f32),
+    ) -> Result<Option<Box<Matte>>> {
+        let original = matches!(self.mattes, Some((_, Pending::Original)));
+        let alpha = self.mattes.as_mut().and_then(|(mattes, _)| mattes.alpha(&asset.path, source_t, frame.t_us));
+        let Some(alpha) = alpha else {
+            if original {
+                return Ok(None);
+            }
+            bail!(
+                "MATTE_MISSING: the person's outline in {} at {:.2} s is not prepared yet",
+                asset.name,
+                frame.t_us as f64 / 1e6
+            );
+        };
+        let fill = match background {
+            Background::None => return Ok(None),
+            Background::Blur { strength } => {
+                let radius = (1.0 + strength.clamp(0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).round() as usize;
+                let key = (Arc::as_ptr(&frame.data) as usize, Arc::as_ptr(&alpha.data) as usize, radius);
+                let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data.clone()) };
+                let behind = self
+                    .behind
+                    .entry(key)
+                    .or_insert_with(|| (image.clone(), alpha.clone(), behind_person(&image, &alpha, radius)));
+                Fill::Footage(behind.2.clone())
+            }
+            Background::Color { color } => Fill::Color(parse_color(color)),
+            Background::Image { asset_id } => {
+                let picture = project.asset(asset_id).and_then(|picture| self.picture(picture));
+                match picture {
+                    // Covers the whole layer, so a crop or a move of the crop does not move the picture.
+                    Some(image) => {
+                        let (layer, picture) = (size.0 / size.1.max(1e-3), image.width as f32 / image.height as f32);
+                        let scale = if picture > layer { [layer / picture, 1.0] } else { [1.0, picture / layer] };
+                        Fill::Picture { image, scale }
+                    }
+                    None if original => Fill::Color(parse_color(&project.canvas.background)),
+                    None => bail!("Cannot decode the background image of {}", asset.name),
+                }
+            }
+        };
+        Ok(Some(Box::new(Matte { alpha, fill })))
+    }
+
+    /// Forgets the decoded images `project` no longer shows behind a person or on a cover. The images on covers stay
+    /// while a frame is drawn, so choosing another frame for a cover does not decode them again.
+    pub(crate) fn keep_pictures(&mut self, project: &Project) {
+        if self.pictures.is_empty() {
+            return;
+        }
+        let backgrounds = project.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| match &c.content {
+            ClipContent::Media { background: Background::Image { asset_id }, .. } => Some(asset_id),
+            _ => None,
+        });
+        let overlays = project.thumbnails.iter().flat_map(|t| &t.overlays).map(|o| &o.asset_id);
+        let shown: HashSet<String> =
+            backgrounds.chain(overlays).filter_map(|id| project.asset(id)).map(|a| file_key(&a.path)).collect();
+        self.pictures.retain(|key, _| shown.contains(key));
+    }
+
+    /// A background image or one on a cover, upright, at most `PICTURE_MAX_SIDE` pixels on its longer side, its
+    /// transparency kept; decoded once.
+    pub(crate) fn picture(&mut self, asset: &Asset) -> Option<Image> {
+        let key = file_key(&asset.path);
+        if let Some(image) = self.pictures.get(&key) {
+            return Some(image.clone());
+        }
+        match decode_picture(asset, PICTURE_MAX_SIDE) {
+            Ok(image) => {
+                self.pictures.insert(key, image.clone());
+                Some(image)
+            }
+            Err(error) => {
+                log::warn!("Cannot decode the image {}: {error:#}", asset.path);
+                None
+            }
+        }
+    }
+}
+
+/// The image file of `asset` upright, at most `max_side` pixels on its longer side, its transparency kept.
+pub(crate) fn decode_picture(asset: &Asset, max_side: u32) -> Result<Image> {
+    let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
+    let (t, f) = decoder.next_frame()?.ok_or_else(|| anyhow::anyhow!("no picture"))?;
+    let long = f.width().max(f.height());
+    let alpha = f
+        .format()
+        .descriptor()
+        .is_some_and(|d| unsafe { (*d.as_ptr()).flags } & ffmpeg_next::ffi::AV_PIX_FMT_FLAG_ALPHA as u64 != 0);
+    let pixels = f.width() as u64 * f.height() as u64;
+    let frame = if alpha && long > max_side && pixels <= ALPHA_SHRINK_MAX_PIXELS {
+        // Scaled as straight colour, a transparent edge would turn dark; averaged by alpha, as covers shrink.
+        let full = decoder.convert(&f, t, f.width(), f.height())?;
+        let full = Image::new(full.width, full.height, full.data);
+        crate::thumbnail::shrink(&full, long.div_ceil(max_side) as usize)
+    } else {
+        let k = (max_side as f32 / long as f32).min(1.0);
+        let size = ((f.width() as f32 * k).round() as u32, (f.height() as f32 * k).round() as u32);
+        let frame = decoder.convert(&f, t, size.0, size.1)?;
+        Image::new(frame.width, frame.height, frame.data)
+    };
+    let (data, width, height) = orient(&frame.data, frame.width, frame.height, asset);
+    Ok(Image::new(width, height, Arc::new(data)))
+}
+
+/// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.
+fn transition_zoom(kind: TransitionKind, p: f32, incoming: bool) -> f32 {
+    use TransitionKind::*;
+    match (kind, incoming) {
+        (ZoomIn | CrossZoom, false) => 1.0 + p,
+        (ZoomOut | CrossZoom, true) => 2.0 - p,
+        _ => 1.0,
+    }
+}
+
+fn transition_geometry(
+    mut corners: Quad,
+    opacity: f32,
+    kind: TransitionKind,
+    p: f32,
+    incoming: bool,
+    w: u32,
+    h: u32,
+) -> (Quad, f32, Option<[f32; 4]>, Option<Reveal>) {
+    use TransitionKind::*;
+    // A whip moves as a slide does, slowly at both ends and fast through the cut.
+    let p = match kind {
+        WhipLeft | WhipRight | WhipUp | WhipDown if p < 0.5 => 4.0 * p.powi(3),
+        WhipLeft | WhipRight | WhipUp | WhipDown => 1.0 - 4.0 * (1.0 - p).powi(3),
+        _ => p,
+    };
+    let weight = if incoming { p } else { 1.0 - p };
+    let (w, h) = (w as f32, h as f32);
+    let (mut x, mut y, mut turn, mut alpha) = (0.0, 0.0, 0.0, 1.0);
+    let mut scale = transition_zoom(kind, p, incoming);
+    match kind {
+        Dissolve | Blur | ZoomIn | ZoomOut => alpha = weight,
+        FadeBlack | FadeWhite => alpha = (weight * 2.0 - 1.0).max(0.0),
+        SlideLeft | WhipLeft => x = if incoming { 1.0 - p } else { -p },
+        SlideRight | WhipRight => x = if incoming { p - 1.0 } else { p },
+        SlideUp | WhipUp => y = if incoming { 1.0 - p } else { -p },
+        SlideDown | WhipDown => y = if incoming { p - 1.0 } else { p },
+        // Both turn half a circle together, the incoming one finishing upright, and cross over in the middle.
+        Spin => {
+            alpha = ((weight - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0);
+            turn = std::f32::consts::PI * if incoming { p - 1.0 } else { p };
+            scale = 1.0 - 0.3 * (std::f32::consts::PI * p).sin();
+        }
+        CrossZoom => alpha = ((weight - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0),
+        Glitch => alpha = if incoming == (p >= 0.5) { 1.0 } else { 0.0 },
+        // The clips blend while the blocks over them are largest and the light covers most of them (`over_transition`).
+        Mosaic | FilmBurn => alpha = ((weight - 0.5) * 5.0 + 0.5).clamp(0.0, 1.0),
+        // The outgoing clip shows around the incoming one until it covers the frame.
+        Circle | Split => alpha = if incoming || p < 1.0 { 1.0 } else { 0.0 },
+        WipeLeft | WipeRight | WipeUp | WipeDown => {}
+    }
+    let cx = (corners[0][0] + corners[2][0]) / 2.0;
+    let cy = (corners[0][1] + corners[2][1]) / 2.0;
+    let (sin, cos) = turn.sin_cos();
+    for point in &mut corners {
+        let (dx, dy) = ((point[0] - cx) * scale, (point[1] - cy) * scale);
+        point[0] = dx * cos - dy * sin + cx + x * w;
+        point[1] = dx * sin + dy * cos + cy + y * h;
+    }
+    // The part of the frame each clip shows: the incoming one takes the side it enters from.
+    let split = |edge: f32, along_x: bool, incoming_first: bool| {
+        let (lo, hi) =
+            if along_x { ([0.0, 0.0, edge, h], [edge, 0.0, w, h]) } else { ([0.0, 0.0, w, edge], [0.0, edge, w, h]) };
+        Some(if incoming == incoming_first { lo } else { hi })
+    };
+    let mut reveal = None;
+    let clip = match kind {
+        WipeLeft | SlideLeft | WhipLeft => split(w * (1.0 - p), true, false),
+        WipeRight | SlideRight | WhipRight => split(w * p, true, true),
+        WipeUp | SlideUp | WhipUp => split(h * (1.0 - p), false, false),
+        WipeDown | SlideDown | WhipDown => split(h * p, false, true),
+        Circle | Split => {
+            let band = kind == Split;
+            let centre = [w / 2.0, h / 2.0];
+            // Half a pixel short of the centre at the start and past the farthest corner at the end, so the edge's
+            // smoothed pixel shows neither clip there.
+            let reach = if band { w / 2.0 } else { w.hypot(h) / 2.0 };
+            let radius = p * (reach + 1.0) - 0.5;
+            reveal = Some(Reveal { centre, radius, band, outside: !incoming });
+            // The rectangle keeps the half pixel the edge is smoothed over, so the two clips still add up there.
+            let edge = radius + 0.5;
+            let (top, bottom) = if band { (0.0, h) } else { (centre[1] - edge, centre[1] + edge) };
+            incoming.then_some([centre[0] - edge, top, centre[0] + edge, bottom])
+        }
+        _ => None,
+    };
+    (corners, opacity * alpha, clip, reveal)
+}
+
+fn apply_transition(layer: &mut Layer, kind: TransitionKind, p: f32, incoming: bool, w: u32, h: u32) {
+    (layer.corners, layer.opacity, layer.clip, layer.reveal) =
+        transition_geometry(layer.corners, layer.opacity, kind, p, incoming, w, h);
+    match kind {
+        TransitionKind::Blur => layer.blur = if incoming { 1.0 - p } else { p } * 12.0,
+        // Strongest at the cut and a share of the picture, so a smaller preview blurs it as much as the export.
+        TransitionKind::CrossZoom | TransitionKind::WhipLeft | TransitionKind::WhipRight => {
+            layer.blur = (std::f32::consts::PI * p).sin().powi(2) * TRANSITION_BLUR * long_side(layer);
+        }
+        _ => {}
+    }
+}
+
+/// The longer side of the layer's picture as it is blurred, in its texels.
+fn long_side(layer: &Layer) -> f32 {
+    let (width, height) = layer.texture_size();
+    width.max(height) as f32
+}
+
+/// Nuzky's own Glitch effect, which a Glitch transition draws over both clips, strongest at the cut.
+fn transition_glitch(role: TransitionRole) -> Option<Effect> {
+    let amount = 1.0 - (2.0 * role.progress - 1.0).abs();
+    (role.kind == TransitionKind::Glitch && amount > 0.0).then(|| own_effect("glitch", "Glitch", "amount", amount))
+}
+
+/// An adjustment layer over the whole frame for the length of a transition that changes the picture as one, whatever
+/// the size and place of its clips.
+fn over_transition(kind: TransitionKind, progress: f32, t_us: i64) -> Option<Clip> {
+    let effect = match kind {
+        TransitionKind::Mosaic => own_effect("mosaic", "Mosaic", "progress", progress),
+        TransitionKind::FilmBurn => own_effect("film-burn", "Film burn", "progress", progress),
+        TransitionKind::WhipUp | TransitionKind::WhipDown => own_effect("whip", "Whip", "progress", progress),
+        _ => return None,
+    };
+    let content = ClipContent::Adjustment { adjust: Adjust::default(), lut: Lut::None };
+    Some(Clip { effects: vec![effect], ..Clip::new(String::new(), t_us, 1, content) })
+}
+
+fn own_effect(id: &str, name: &str, param: &str, value: f32) -> Effect {
+    Effect {
+        plugin: plugin_effects::BUILT_IN.into(),
+        effect: id.into(),
+        name: name.into(),
+        version: String::new(),
+        params: [(param.to_owned(), EffectValue::Number(value.into()))].into(),
+    }
+}
+
+pub(crate) fn solid(image: &Image, w: u32, h: u32) -> Layer {
+    Layer {
+        image: image.clone(),
+        corners: [[0.0, 0.0], [w as f32, 0.0], [w as f32, h as f32], [0.0, h as f32]],
+        uv_rotation: 0,
+        mirror: false,
+        opacity: 1.0,
+        adjust: Adjust::default(),
+        blur: 0.0,
+        clip: None,
+        reveal: None,
+        transfer: Transfer::Sdr,
+        mask: None,
+        shape_mask: None,
+        matte: None,
+        effects: Vec::new(),
+        color: Default::default(),
+        vector: None,
+    }
+}
+
+pub(crate) fn small_image(image: &Image, radius: usize) -> Image {
+    shrink_blur(image, BACKGROUND_SIZE, radius, BACKGROUND_BRIGHTNESS, None, BLOCK_SAMPLES)
+}
+
+/// The frame blurred with its person left out: each part of the blur averages only what is around the person,
+/// so the room fills in behind them instead of a halo of their colours. `matte` is RGBA over the whole frame with
+/// the person in alpha.
+fn behind_person(image: &Image, matte: &Image, radius: usize) -> Image {
+    shrink_blur(image, BEHIND_SIZE, radius, 1.0, Some(matte), BEHIND_SAMPLES)
+}
+
+/// Shrinks the image to `size` pixels on its longer side, from up to `samples` × `samples` pixels of each block, and
+/// blurs it, weighting every pixel by how little of the person covers it when there is a `matte`. The result has 8-bit
+/// texels in the image's own colour: it is blurred too much to show bands.
+fn shrink_blur(
+    image: &Image,
+    size: f32,
+    radius: usize,
+    brightness: f32,
+    matte: Option<&Image>,
+    samples: usize,
+) -> Image {
+    let scale = (size / image.width.max(image.height) as f32).min(1.0);
+    let w = (image.width as f32 * scale).round().max(1.0) as usize;
+    let h = (image.height as f32 * scale).round().max(1.0) as usize;
+    let (sw, sh) = (image.width as usize, image.height as usize);
+    // The matte pixel over each source column and row, and the weight of each matte value: the person still counts
+    // a little, so a part of the blur they cover whole is not left empty.
+    let (mw, mh) = matte.map_or((1, 1), |m| (m.width as usize, m.height as usize));
+    let (cols, rows): (Vec<usize>, Vec<usize>) =
+        ((0..sw).map(|x| x * mw / sw).collect(), (0..sh).map(|y| y * mh / sh).collect());
+    let weights: [f32; 256] = std::array::from_fn(|a| 1.0 - a as f32 / 255.0 * (1.0 - 1.0 / 64.0));
+    // Each channel of a texel, 0 to 255.
+    let texel = |i: usize| -> [f32; 4] {
+        match image.texels {
+            Texels::Rgba8 => std::array::from_fn(|c| f32::from(image.data[i * 4 + c])),
+            Texels::Rgba16Float => std::array::from_fn(|c| {
+                let at = i * 8 + c * 2;
+                half::f16::from_le_bytes([image.data[at], image.data[at + 1]]).to_f32() * 255.0
+            }),
+        }
+    };
+    let mut pixels = vec![[0.0; 5]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (x0, x1) = (x * sw / w, (x + 1) * sw / w);
+            let (y0, y1) = (y * sh / h, (y + 1) * sh / h);
+            // A grid of samples per block is enough: the result is blurred heavily anyway, and
+            // reading every source pixel would cost milliseconds on each new playback frame.
+            let (step_x, step_y) = (((x1 - x0) / samples).max(1), ((y1 - y0) / samples).max(1));
+            // Premultiplied colour weighted away from the person, the weight, and the plain alpha.
+            let mut sum = [0.0f32; 5];
+            let mut count = 0u64;
+            for sy in (y0..y1.max(y0 + 1)).step_by(step_y) {
+                for sx in (x0..x1.max(x0 + 1)).step_by(step_x) {
+                    let src = texel(sy * sw + sx);
+                    let alpha = src[3];
+                    let weight = matte.map_or(1.0, |m| weights[m.data[(rows[sy] * mw + cols[sx]) * 4 + 3] as usize]);
+                    for c in 0..3 {
+                        sum[c] += src[c] * alpha * weight;
+                    }
+                    sum[3] += alpha * weight;
+                    sum[4] += alpha;
+                    count += 1;
+                }
+            }
+            let count = count as f32;
+            // Filter premultiplied colours so transparent pixels cannot bleed into the blur.
+            pixels[y * w + x] = std::array::from_fn(|c| sum[c] / count / if c >= 3 { 1.0 } else { 255.0 });
+        }
+    }
+    let mut scratch = vec![[0.0; 5]; w * h];
+    for _ in 0..BACKGROUND_BLUR_PASSES {
+        box_blur(&pixels, &mut scratch, w, h, radius, true);
+        box_blur(&scratch, &mut pixels, w, h, radius, false);
+    }
+    let mut data = Vec::with_capacity(w * h * 4);
+    for pixel in pixels {
+        let weight = pixel[3];
+        for channel in &pixel[..3] {
+            let value = if weight > 0.0 { channel * 255.0 / weight * brightness } else { 0.0 };
+            data.push(value.clamp(0.0, 255.0).round() as u8);
+        }
+        data.push(pixel[4].clamp(0.0, 255.0).round() as u8);
+    }
+    Image::new(w as u32, h as u32, Arc::new(data))
+}
+
+fn box_blur<const N: usize>(
+    src: &[[f32; N]],
+    dst: &mut [[f32; N]],
+    w: usize,
+    h: usize,
+    radius: usize,
+    horizontal: bool,
+) {
+    let (lines, length, stride) = if horizontal { (h, w, 1) } else { (w, h, w) };
+    let divisor = (2 * radius + 1) as f32;
+    for line in 0..lines {
+        let base = if horizontal { line * w } else { line };
+        let mut sum = src[base].map(|v| v * (radius + 1) as f32);
+        for offset in 1..=radius {
+            for c in 0..N {
+                sum[c] += src[base + offset.min(length - 1) * stride][c];
+            }
+        }
+        for pos in 0..length {
+            dst[base + pos * stride] = sum.map(|v| v / divisor);
+            let remove = base + pos.saturating_sub(radius) * stride;
+            let add = base + (pos + radius + 1).min(length - 1) * stride;
+            for c in 0..N {
+                sum[c] += src[add][c] - src[remove][c];
+            }
+        }
+    }
+}
+
+/// Corner positions (tl, tr, br, bl) in output pixels for a layer of `size` output pixels.
+pub(crate) fn quad(t: &Transform, size: (f32, f32), cw: f32, ch: f32, k: f32) -> Quad {
+    let cx = (cw / 2.0 + t.x * cw) * k;
+    let cy = (ch / 2.0 + t.y * ch) * k;
+    let (hw, hh) = (size.0 / 2.0, size.1 / 2.0);
+    let (s, c) = t.rotation.to_radians().sin_cos();
+    [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| [cx + x * c - y * s, cy + x * s + y * c])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{CaptionSegment, EditCmd};
+    use crate::model::{BOX_RADIUS, TextAlign, TextStyle, Track};
+
+    /// Every transition starts on the outgoing clip alone, as it was, and ends on the incoming one alone, as it is; the
+    /// incoming clip comes from the side its name says.
+    #[test]
+    fn every_transition_starts_on_the_outgoing_clip_and_ends_on_the_incoming_one() {
+        use TransitionKind::*;
+        let (w, h) = (100, 200);
+        let frame: Quad = [[0.0, 0.0], [100.0, 0.0], [100.0, 200.0], [0.0, 200.0]];
+        let near =
+            |a: &Quad, b: &Quad| a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-3);
+        let shows = |(corners, opacity, clip, _): (Quad, f32, Option<[f32; 4]>, Option<Reveal>)| {
+            let rect = clip.unwrap_or([0.0, 0.0, w as f32, h as f32]);
+            opacity > 0.0 && rect[2] > rect[0] && rect[3] > rect[1] && intersects_rect(&corners, rect)
+        };
+        for kind in TransitionKind::ALL {
+            for (p, shown) in [(0.0, false), (1.0, true)] {
+                let whole = transition_geometry(frame, 1.0, kind, p, shown, w, h);
+                assert!(near(&whole.0, &frame) && whole.1 == 1.0, "{kind:?} at {p}: {whole:?}");
+                let gone = transition_geometry(frame, 1.0, kind, p, !shown, w, h);
+                assert!(!shows(gone), "{kind:?} at {p} still shows the other clip: {gone:?}");
+            }
+            assert!(
+                shows(transition_geometry(frame, 1.0, kind, 0.6, true, w, h)),
+                "{kind:?} shows the incoming clip past midway"
+            );
+        }
+        // A quarter of the way, where the incoming clip shows.
+        let at = |kind, incoming| transition_geometry(frame, 1.0, kind, 0.25, incoming, w, h);
+        assert_eq!(at(SlideRight, true).2, Some([0.0, 0.0, 25.0, 200.0]));
+        assert_eq!(at(SlideRight, true).0[0][0], -75.0, "from the left");
+        assert_eq!(at(SlideDown, true).0[0][1], -150.0, "from the top");
+        assert_eq!(at(WipeRight, true).2, Some([0.0, 0.0, 25.0, 200.0]));
+        assert_eq!(at(WipeUp, true).2, Some([0.0, 150.0, 100.0, 200.0]));
+        assert_eq!(at(WipeDown, true).2, Some([0.0, 0.0, 100.0, 50.0]));
+        assert_eq!(at(ZoomOut, true).0[0], [-37.5, -75.0], "the incoming clip starts larger");
+        assert!(at(Spin, false).0[0][0] > 0.0, "the outgoing clip turns");
+        let r = 0.25 * (100f32.hypot(200.0) / 2.0 + 1.0) - 0.5;
+        let e = r + 0.5;
+        assert_eq!(at(Circle, true).2, Some([50.0 - e, 100.0 - e, 50.0 + e, 100.0 + e]), "a circle from the middle");
+        assert_eq!(at(Circle, false).3, Some(Reveal { centre: [50.0, 100.0], radius: r, band: false, outside: true }));
+        assert_eq!(at(Split, true).2, Some([37.25, 0.0, 62.75, 200.0]), "a band down the middle");
+        assert!(at(WhipRight, true).0[0][0] < -90.0, "a whip starts slower than a slide");
+        assert_eq!(at(CrossZoom, true).0, at(ZoomOut, true).0, "the incoming clip of a cross zoom starts larger");
+        let glitch = |p, incoming| transition_geometry(frame, 1.0, Glitch, p, incoming, w, h).1;
+        assert_eq!(
+            [glitch(0.49, false), glitch(0.49, true), glitch(0.5, false), glitch(0.5, true)],
+            [1.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    /// Whatever part of a video fills the canvas, a loop keeps the canvas filled with it, enlarges it only a little and
+    /// ends each round where it began.
+    #[test]
+    fn a_loop_never_shows_the_edges_of_a_video_that_fills_the_canvas() {
+        use crate::model::{LoopAnimation, LoopKind};
+        let crop = |left, top, right, bottom| Some(Crop { left, top, right, bottom });
+        // A 16:9 video in a 9:16 canvas: filling it, panned to its edge, and with what each crop leaves filling it.
+        let fill = 256.0 / 81.0;
+        let layouts = [
+            (fill, [0.0, 0.0], None),
+            (fill, [1.07, 0.0], None),
+            (fill, [-0.79, 0.0], crop(0.5, 0.0, 0.0, 0.0)),
+            (fill * 2.0, [-1.58, -0.5], crop(0.5, 0.5, 0.0, 0.0)),
+            (fill * 1.5, [0.0, -0.25], crop(0.1, 0.333, 0.2, 0.0)),
+        ];
+        let mut text = TextRenderer::new();
+        for (scale, [x, y], crop) in layouts {
+            for kind in LoopKind::ALL.into_iter().filter(|kind| *kind != LoopKind::Spin) {
+                let mut project = Project::new("loops");
+                (project.canvas.width, project.canvas.height) = (1080, 1920);
+                let asset = serde_json::json!({"id": "v", "name": "v", "path": "/v.mp4", "kind": "video",
+                    "durationUs": 4_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": false});
+                project.assets.push(serde_json::from_value(asset).unwrap());
+                project.apply(EditCmd::AddClip { asset_id: "v".into(), start_us: None, track_id: None }).unwrap();
+                let clip = &mut project.tracks[0].clips[0];
+                clip.anim_loop = Some(LoopAnimation { kind, duration_us: 1_000_000, offset_us: 0 });
+                let ClipContent::Media { transform, .. } = &mut clip.content else { unreachable!() };
+                *transform = Transform { x, y, scale, crop, ..Transform::default() };
+                let mut shown = |t_us: i64| {
+                    let clip = &project.tracks[0].clips[0];
+                    let place = placement(&project, VisibleClip { clip, transition: None }, t_us, 1.0, &mut text);
+                    place.map(|place| {
+                        let whole = placement_quad(&project, &place, 1.0);
+                        (sub_quad(&whole, Crop::visible(place.pose.transform.crop)), place.pose.transform.scale / scale)
+                    })
+                };
+                for step in 0..100 {
+                    let Some((quad, grown)) = shown(step * 10_000) else {
+                        assert_eq!(kind, LoopKind::Blink);
+                        continue;
+                    };
+                    assert!((0.99..1.35).contains(&grown), "{kind:?} at {scale} {x} draws it {grown} times as large");
+                    let [origin, right, _, down] = quad;
+                    for corner in [[0.0, 0.0], [1080.0, 0.0], [1080.0, 1920.0], [0.0, 1920.0]] {
+                        for side in [right, down] {
+                            let axis = [side[0] - origin[0], side[1] - origin[1]];
+                            let long = axis[0].hypot(axis[1]);
+                            let at = ((corner[0] - origin[0]) * axis[0] + (corner[1] - origin[1]) * axis[1]) / long;
+                            assert!(
+                                (-1.5..long + 1.5).contains(&at),
+                                "{kind:?} at {scale} {x} shows an edge at {step}"
+                            );
+                        }
+                    }
+                }
+                let (first, round) = (shown(0).unwrap().0, shown(1_000_000).unwrap().0);
+                assert!(first.iter().flatten().zip(round.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.1));
+            }
+        }
+    }
+
+    /// Effects are placed on every video and picture, whatever its crop: `high - (high - low)` can round to just under
+    /// `low`, which an ordinary crop of a few percent met.
+    #[test]
+    fn the_part_a_frame_shows_lies_in_the_crop_whatever_the_crop() {
+        let mut project = Project::new("crops");
+        (project.canvas.width, project.canvas.height) = (1920, 1080);
+        let content = serde_json::json!({"type": "media", "assetId": "v", "sourceInUs": 0});
+        let mut clip = Clip::new("c".into(), 0, 1_000_000, serde_json::from_value(content).unwrap());
+        for (near, far) in (0..=45).flat_map(|near| (0..=45).map(move |far| (near as f32 / 100.0, far as f32 / 100.0)))
+        {
+            for (x, scale) in [(0.0, 1.0), (-0.9, 1.0), (0.3, 0.35), (1.5, 2.0)] {
+                let ClipContent::Media { transform, .. } = &mut clip.content else { unreachable!() };
+                let crop = Some(Crop { left: near, top: far, right: far, bottom: near });
+                *transform = Transform { x, scale, crop, ..Transform::default() };
+                let [left, top, width, height] = frame_on(&project, &clip, (1920.0, 1080.0), 0);
+                for (from, length, low, high) in [(left, width, near, 1.0 - far), (top, height, far, 1.0 - near)] {
+                    assert!(
+                        length > 0.0 && from >= low && from + length <= high + 1e-5,
+                        "{near} {far}: {from} {length}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn background_averages_pixels_and_preserves_alpha() {
+        let image = Image::new(
+            192,
+            108,
+            Arc::new(
+                (0..108)
+                    .flat_map(|y| {
+                        (0..192).flat_map(move |x| if (x + y) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] })
+                    })
+                    .collect(),
+            ),
+        );
+        let blurred = small_image(&image, 3);
+        assert_eq!((blurred.width, blurred.height), (96, 54));
+        assert!(blurred.data.as_chunks::<4>().0.iter().all(|px| *px == [108, 108, 108, 255]));
+        let transparent = Image::new(2, 1, Arc::new(vec![255, 0, 0, 0, 0, 255, 0, 255]));
+        let blurred = small_image(&transparent, 3);
+        assert!(blurred.data.as_chunks::<4>().0.iter().all(|px| px[0] == 0 && px[1] == 217 && px[2] == 0 && px[3] > 0));
+    }
+
+    #[test]
+    fn text_scale_keeps_wrapping_bounds_and_animation_cache() {
+        use crate::model::{Animation, AnimationKind, Transition};
+        let mut project = Project::new("scaled text");
+        let style = TextStyle {
+            font_family: None,
+            font_size: 60.0,
+            stroke_width: 2.5,
+            background: Some("#222222".into()),
+            color: "#ffffff".into(),
+            bold: true,
+            font_weight: None,
+            stroke_color: "#000000".into(),
+            max_width: None,
+            highlight: None,
+            keywords: None,
+            shadow: None,
+            letter_case: Default::default(),
+            letter_spacing: 0.0,
+            line_spacing: 0.0,
+            align: TextAlign::Center,
+            box_radius: BOX_RADIUS,
+        };
+        for (id, start) in [("out", 0), ("in", 1_000_000)] {
+            let mut clip = Clip::new(
+                id.into(),
+                start,
+                1_000_000,
+                ClipContent::Text {
+                    text: "A long wrapped title with accents: Příliš žluťoučký kůň".into(),
+                    style: style.clone(),
+                    transform: Transform { scale: 1.5, rotation: 12.0, ..Transform::default() },
+                    words: Vec::new(),
+                },
+            );
+            clip.anim_in = Some(Animation { kind: AnimationKind::Pop, duration_us: 400_000 });
+            project.tracks[0].clips.push(clip);
+        }
+        project.tracks[0].clips[1].transition_in =
+            Some(Transition { kind: TransitionKind::ZoomIn, duration_us: 400_000 });
+        let mut text = TextRenderer::new();
+        for t in [200_000, 201_000, 800_000, 900_000, 1_100_000] {
+            let bounds = layer_bounds(&project, t, &mut text);
+            for visible in visible_clips(&project.tracks[0], t) {
+                let Some(base) = placement(&project, visible, t, 1.0, &mut text) else { continue };
+                for k in [0.25, 0.5, 1.0, 2.0, 4.0] {
+                    // A raster below full size rounds up to whole pixels of its own: less than one on screen.
+                    let near = |a: f32, b: f32| (a - b).abs() * k < 1.0;
+                    let place = placement(&project, visible, t, k, &mut text).unwrap();
+                    assert!(
+                        near(place.size.0, base.size.0) && near(place.size.1, base.size.1),
+                        "{:?} at {k}",
+                        place.size
+                    );
+                    let mut corners = placement_quad(&project, &place, k);
+                    if let Some(role) = visible.transition {
+                        corners = transition_geometry(
+                            corners,
+                            place.pose.transform.opacity,
+                            role.kind,
+                            role.progress,
+                            role.incoming,
+                            (project.canvas.width as f32 * k) as u32,
+                            (project.canvas.height as f32 * k) as u32,
+                        )
+                        .0;
+                    }
+                    if let Some((_, expected, _)) = bounds.iter().find(|(id, ..)| *id == visible.clip.id) {
+                        let close =
+                            corners.iter().zip(expected).all(|(p, e)| near(p[0] / k, e[0]) && near(p[1] / k, e[1]));
+                        assert!(close, "{corners:?} at {k}, expected {expected:?}");
+                    }
+                }
+            }
+        }
+        let visible = visible_clips(&project.tracks[0], 200_000).next().unwrap();
+        let a = placement(&project, visible, 200_000, 1.0, &mut text).unwrap().text.unwrap();
+        let b = placement(&project, visible, 201_000, 1.0, &mut text).unwrap().text.unwrap();
+        assert!(Arc::ptr_eq(&a.data, &b.data));
+    }
+
+    #[test]
+    fn large_text_keeps_its_size_at_export_resolutions() {
+        let style = TextStyle {
+            font_family: None,
+            font_size: 300.0,
+            stroke_width: 0.0,
+            background: None,
+            color: "#ffffff".into(),
+            bold: false,
+            font_weight: None,
+            stroke_color: "#000000".into(),
+            max_width: None,
+            highlight: None,
+            keywords: None,
+            shadow: None,
+            letter_case: Default::default(),
+            letter_spacing: 0.0,
+            line_spacing: 0.0,
+            align: TextAlign::Center,
+            box_radius: BOX_RADIUS,
+        };
+        let mut text = TextRenderer::new();
+        // One line hits the glyph limit at 2160p, two lines the bitmap pixel limit.
+        for title in ["A", "BIG\nTITLE"] {
+            let mut project = Project::new("large text");
+            let transform = Transform { scale: 3.0, ..Transform::default() };
+            project.tracks[0].clips.push(Clip::new(
+                "big".into(),
+                0,
+                1_000_000,
+                ClipContent::Text { text: title.into(), style: style.clone(), transform, words: Vec::new() },
+            ));
+            let visible = visible_clips(&project.tracks[0], 0).next().unwrap();
+            let base = placement(&project, visible, 0, 1.0, &mut text).unwrap();
+            let export = placement(&project, visible, 0, 2.0, &mut text).unwrap();
+            assert!(
+                (export.size.0 - base.size.0).abs() <= 1.0 && (export.size.1 - base.size.1).abs() <= 1.0,
+                "{title}: {:?} vs {:?}",
+                export.size,
+                base.size
+            );
+        }
+    }
+
+    #[test]
+    fn wipe_bounds_exclude_layers_outside_visible_rect() {
+        use crate::model::Transition;
+        let mut project = Project::new("wipe");
+        project.assets.push(Asset {
+            id: "a".into(),
+            name: String::new(),
+            path: String::new(),
+            kind: AssetKind::Video,
+            duration_us: 2_000_000,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: false,
+            rotation: 0,
+            mirror: false,
+            credit: None,
+            part: None,
+        });
+        for (id, start, x) in [("a", 0, 0.3), ("b", 1_000_000, -0.3)] {
+            project.tracks[0].clips.push(Clip::new(
+                id.into(),
+                start,
+                1_000_000,
+                ClipContent::Media {
+                    asset_id: "a".into(),
+                    source_in_us: 0,
+                    speed: 1.0,
+                    keep_pitch: false,
+                    volume: 1.0,
+                    transform: Transform { x, scale: 0.2, rotation: 25.0, ..Transform::default() },
+                    adjust: Default::default(),
+                    fade_in_us: 0,
+                    fade_out_us: 0,
+                    clean_voice: false,
+                    dereverb: 0.0,
+                    normalize: false,
+                    leveler: 0.0,
+                    shape: None,
+                    duck_db: 0.0,
+                    mono: Default::default(),
+                    background: Default::default(),
+                    eye_contact: false,
+                    log: Default::default(),
+                    lut: Default::default(),
+                    reverse: false,
+                    ramp: Vec::new(),
+                },
+            ));
+        }
+        project.tracks[0].clips[1].transition_in =
+            Some(Transition { kind: TransitionKind::WipeLeft, duration_us: 400_000 });
+        let mut text = TextRenderer::new();
+        assert!(layer_bounds(&project, 1_000_000, &mut text).is_empty());
+        assert_eq!(layer_bounds(&project, 800_000, &mut text).len(), 1);
+        assert_eq!(layer_bounds(&project, 1_199_999, &mut text).len(), 1);
+    }
+
+    #[test]
+    fn captions_on_vertical_videos_stay_inside_the_reels_and_tiktok_safe_area() {
+        let mut project = Project::new("safe");
+        let area = project.canvas.safe_area().unwrap();
+        assert_eq!((area.left, area.top, area.right, area.bottom), (60.0, 250.0, 900.0, 1420.0));
+        let style = TextStyle {
+            font_family: None,
+            font_size: 95.0,
+            color: "#ffffff".into(),
+            bold: false,
+            font_weight: None,
+            stroke_width: 7.5,
+            stroke_color: "#000000".into(),
+            background: None,
+            max_width: None,
+            highlight: None,
+            keywords: None,
+            shadow: None,
+            letter_case: Default::default(),
+            letter_spacing: 0.0,
+            line_spacing: 0.0,
+            align: TextAlign::Center,
+            box_radius: BOX_RADIUS,
+        };
+        // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
+        let segment =
+            CaptionSegment { start_us: 0, end_us: 1_000_000, text: "Největší rozdíl".into(), words: Vec::new() };
+        project
+            .apply(EditCmd::AddCaptions {
+                segments: vec![segment],
+                style,
+                anim_in: None,
+                anim_out: None,
+                transform: None,
+                translation: None,
+            })
+            .unwrap();
+        let ClipContent::Text { style, .. } = &project.tracks[1].clips[0].content else { panic!() };
+        assert_eq!(style.max_width, Some(720.0));
+        let quad = layer_bounds(&project, 500_000, &mut TextRenderer::new())[0].1;
+        let (xs, ys): (Vec<f32>, Vec<f32>) = quad.iter().map(|p| (p[0], p[1])).unzip();
+        // The outline and padding may reach a few pixels past the wrap width.
+        let slack = 20.0;
+        assert!(xs.iter().all(|&x| x >= area.left - slack && x <= area.right + slack), "{xs:?}");
+        assert!(ys.iter().all(|&y| y >= area.top && y <= area.bottom), "{ys:?}");
+        let mut wide = project.canvas.clone();
+        (wide.width, wide.height) = (1920, 1080);
+        assert!(wide.safe_area().is_none());
+    }
+
+    #[test]
+    fn scaled_white_text_over_white_has_no_dark_fringe() {
+        let mut project = Project::new("fringe");
+        (project.canvas.width, project.canvas.height) = (640, 360);
+        project.canvas.background = "#ffffff".into();
+        let style = TextStyle {
+            font_family: None,
+            font_size: 48.0,
+            color: "#ffffff".into(),
+            bold: false,
+            font_weight: None,
+            stroke_width: 0.0,
+            stroke_color: "#000000".into(),
+            background: None,
+            max_width: None,
+            highlight: None,
+            keywords: None,
+            shadow: None,
+            letter_case: Default::default(),
+            letter_spacing: 0.0,
+            line_spacing: 0.0,
+            align: TextAlign::Center,
+            box_radius: BOX_RADIUS,
+        };
+        // Rasterised at 2x and drawn at 1.3x, so every glyph edge is filtered down.
+        let transform = Transform { scale: 1.3, rotation: 7.0, ..Transform::default() };
+        project.tracks[0].clips.push(Clip::new(
+            "text".into(),
+            0,
+            1_000_000,
+            ClipContent::Text { text: "Soft edges".into(), style, transform, words: Vec::new() },
+        ));
+        let frame = Renderer::new().unwrap().render(&project, 0, 640, 360, Wait::Exact, false).unwrap();
+        let darkest = frame.as_chunks::<4>().0.iter().map(|p| p[0].min(p[1]).min(p[2])).min().unwrap();
+        assert!(darkest >= 253, "darkest pixel {darkest}");
+    }
+
+    #[test]
+    fn text_bounds_match_canvas_raster_and_hidden_tracks_are_excluded() {
+        let mut project = Project::new("bounds");
+        let mut text = TextRenderer::new();
+        let style = TextStyle {
+            font_family: None,
+            font_size: 60.0,
+            color: "#ffffff".into(),
+            bold: true,
+            font_weight: None,
+            stroke_width: 3.0,
+            stroke_color: "#000000".into(),
+            background: None,
+            max_width: None,
+            highlight: None,
+            keywords: None,
+            shadow: None,
+            letter_case: Default::default(),
+            letter_spacing: 0.0,
+            line_spacing: 0.0,
+            align: TextAlign::Center,
+            box_radius: BOX_RADIUS,
+        };
+        let image = text.render("Ahoj světe", &style, 1.0, 972.0).image;
+        let clip = Clip::new(
+            "text".into(),
+            0,
+            1_000_000,
+            ClipContent::Text {
+                text: "Ahoj světe".into(),
+                style,
+                transform: Transform { scale: 1.5, x: 0.1, ..Transform::default() },
+                words: Vec::new(),
+            },
+        );
+        project.tracks.push(Track {
+            id: "text".into(),
+            kind: TrackKind::Text,
+            name: String::new(),
+            muted: false,
+            hidden: false,
+            keep_in_place: false,
+            clips: vec![clip],
+            translation: None,
+        });
+        let bounds = layer_bounds(&project, 500_000, &mut text);
+        let quad = bounds[0].1;
+        assert_eq!(quad[1][0] - quad[0][0], image.width as f32 * 1.5);
+        assert_eq!(quad[3][1] - quad[0][1], image.height as f32 * 1.5);
+        assert!(((quad[0][0] + quad[2][0]) / 2.0 - 648.0).abs() < 1e-4);
+        let mut renderer = Renderer::new().unwrap();
+        let layer = renderer
+            .layer_for(
+                &project,
+                VisibleClip { clip: &project.tracks[1].clips[0], transition: None },
+                500_000,
+                0.5,
+                Wait::Exact,
+                false,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(layer.corners, quad.map(|p| [p[0] * 0.5, p[1] * 0.5]));
+        project.tracks[1].hidden = true;
+        assert!(layer_bounds(&project, 500_000, &mut text).is_empty());
+    }
+
+    const KARAOKE_START: i64 = 1_000_000;
+    const KARAOKE_SIZE: (u32, u32) = (540, 960);
+
+    /// A Reel caption of three Czech words: "Kůň" 0.1–0.3 s, "úpěl" 0.4–0.7 s, "ódy" 0.7–1 s of the clip,
+    /// which starts at 1 s and holds until 1.5 s.
+    fn karaoke_project(highlight: Option<&str>) -> Project {
+        use crate::model::CaptionWord;
+        let mut project = Project::new("karaoke");
+        let style = TextStyle {
+            font_family: None,
+            font_size: 95.0,
+            color: "#ffffff".into(),
+            bold: false,
+            font_weight: None,
+            stroke_width: 7.5,
+            stroke_color: "#000000".into(),
+            background: None,
+            max_width: None,
+            highlight: highlight.map(Into::into),
+            keywords: None,
+            shadow: None,
+            letter_case: Default::default(),
+            letter_spacing: 0.0,
+            line_spacing: 0.0,
+            align: TextAlign::Center,
+            box_radius: BOX_RADIUS,
+        };
+        let word = |text: &str, start: i64, end: i64| CaptionWord {
+            text: text.into(),
+            start_us: KARAOKE_START + start,
+            end_us: KARAOKE_START + end,
+            key: false,
+            marked: None,
+        };
+        let segment = CaptionSegment {
+            start_us: KARAOKE_START,
+            end_us: KARAOKE_START + 1_500_000,
+            text: "Kůň úpěl ódy".into(),
+            words: vec![word("Kůň", 100_000, 300_000), word("úpěl", 400_000, 700_000), word("ódy", 700_000, 1_000_000)],
+        };
+        project
+            .apply(EditCmd::AddCaptions {
+                segments: vec![segment],
+                style,
+                anim_in: None,
+                anim_out: None,
+                transform: None,
+                translation: None,
+            })
+            .unwrap();
+        project
+    }
+
+    /// Highlight yellow (#ffe14d, also where it fades into the black outline) and white text, by pixel index.
+    fn karaoke_pixels(frame: &[u8]) -> (Vec<usize>, Vec<usize>) {
+        let (mut yellow, mut white) = (Vec::new(), Vec::new());
+        for (i, p) in frame.as_chunks::<4>().0.iter().enumerate() {
+            let [r, g, b] = [p[0], p[1], p[2]].map(f32::from);
+            if r > 120.0 && g > 0.75 * r && b < 0.5 * r {
+                yellow.push(i);
+            } else if r > 120.0 && b > 0.9 * r {
+                white.push(i);
+            }
+        }
+        (yellow, white)
+    }
+
+    /// Smallest box around the pixels: left, top, right, bottom, inclusive.
+    fn pixel_box(pixels: &[usize]) -> Option<[usize; 4]> {
+        let w = KARAOKE_SIZE.0 as usize;
+        pixels.iter().fold(None, |acc, &i| {
+            let (x, y) = (i % w, i / w);
+            Some(match acc {
+                None => [x, y, x, y],
+                Some([l, t, r, b]) => [l.min(x), t.min(y), r.max(x), b.max(y)],
+            })
+        })
+    }
+
+    fn inside(i: usize, [l, t, r, b]: [usize; 4]) -> bool {
+        let w = KARAOKE_SIZE.0 as usize;
+        (l..=r).contains(&(i % w)) && (t..=b).contains(&(i / w))
+    }
+
+    #[test]
+    fn karaoke_highlights_only_the_word_being_said() {
+        let project = karaoke_project(Some("#ffe14d"));
+        let mut renderer = Renderer::new().unwrap();
+        let (w, h) = KARAOKE_SIZE;
+        let mut frame = |t: i64| renderer.render(&project, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
+        // The middle of each word: only that word is yellow, all of it, accents included.
+        let (gap_yellow, gap_white) = karaoke_pixels(&frame(350_000));
+        assert!(gap_yellow.is_empty() && gap_white.len() > 500, "{} {}", gap_yellow.len(), gap_white.len());
+        let mut boxes = Vec::new();
+        for (word, t) in ["Kůň", "úpěl", "ódy"].into_iter().zip([200_000, 550_000, 850_000]) {
+            let (yellow, white) = karaoke_pixels(&frame(t));
+            let Some(area) = pixel_box(&yellow) else { panic!("{word}: nothing highlighted") };
+            // Every white pixel of the word in the gap frame is yellow now, the diacritics too.
+            let unlit = white.iter().filter(|&&i| inside(i, area)).count();
+            assert_eq!(unlit, 0, "{word}: white left inside its box {area:?}");
+            let lit_text = gap_white.iter().filter(|&&i| inside(i, area)).count();
+            assert!(lit_text > 50, "{word}: box {area:?} holds {lit_text} text pixels");
+            boxes.push((word, area, yellow));
+        }
+        // Each word's yellow lies in its own box and in no other word's; the words read left to right.
+        for (word, area, yellow) in &boxes {
+            for (other, other_area, _) in boxes.iter().filter(|(other, ..)| other != word) {
+                let stray = yellow.iter().filter(|&&i| inside(i, *other_area)).count();
+                assert_eq!(stray, 0, "{word} lit {stray} pixels in the box of {other} {other_area:?} (own {area:?})");
+            }
+        }
+        assert!(
+            boxes.windows(2).all(|pair| pair[0].1[2] < pair[1].1[0]),
+            "{:?}",
+            boxes.iter().map(|b| b.1).collect::<Vec<_>>()
+        );
+        // Exactly at a word's end nothing is lit; exactly at the next word's start only that word is.
+        assert!(karaoke_pixels(&frame(300_000)).0.is_empty(), "end of Kůň");
+        let (at_start, _) = karaoke_pixels(&frame(700_000));
+        assert!(!at_start.is_empty() && at_start.iter().all(|&i| inside(i, boxes[2].1)), "start of ódy");
+        // Before the first word and while the caption holds after the last one, nothing is.
+        for t in [0, 99_999, 1_000_000, 1_200_000, 1_499_999] {
+            assert!(karaoke_pixels(&frame(t)).0.is_empty(), "{t}");
+        }
+    }
+
+    /// Keyword green (#3ce35a, also where it fades into the black outline), by pixel index.
+    fn green_pixels(frame: &[u8]) -> Vec<usize> {
+        let pixels = frame.as_chunks::<4>().0.iter().enumerate();
+        pixels
+            .filter(|(_, p)| {
+                let [r, g, b] = [p[0], p[1], p[2]].map(f32::from);
+                g > 100.0 && r < 0.6 * g && b < 0.6 * g
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[test]
+    fn key_words_take_their_colour_and_the_spoken_word_goes_over_them() {
+        use crate::model::{KeywordPick, Keywords};
+        let (w, h) = KARAOKE_SIZE;
+        let mut renderer = Renderer::new().unwrap();
+        let mut project = karaoke_project(Some("#ffe14d"));
+        let ClipContent::Text { style, words, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
+        style.keywords = Some(Keywords { color: "#3ce35a".into(), pick: Some(KeywordPick::Emphasis) });
+        words[1].key = true;
+        let mut frame =
+            |project: &Project, t: i64| renderer.render(project, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
+        // In the gap only "úpěl" is green; while "Kůň" is said it is yellow and "úpěl" stays green.
+        let gap = green_pixels(&frame(&project, 350_000));
+        let area = pixel_box(&gap).expect("úpěl is green");
+        let (gap_yellow, _) = karaoke_pixels(&frame(&project, 350_000));
+        assert!(gap_yellow.is_empty());
+        let (yellow, _) = karaoke_pixels(&frame(&project, 200_000));
+        assert!(pixel_box(&yellow).unwrap()[2] < area[0], "Kůň is left of úpěl");
+        assert_eq!(green_pixels(&frame(&project, 200_000)), gap);
+        // While "úpěl" itself is said, the highlight wins: no green left.
+        let (spoken, _) = karaoke_pixels(&frame(&project, 550_000));
+        assert!(green_pixels(&frame(&project, 550_000)).is_empty() && pixel_box(&spoken) == Some(area));
+        // The longest word, whatever the scoring said; none once the text is edited by hand.
+        let ClipContent::Text { style, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
+        style.keywords = Some(Keywords { color: "#3ce35a".into(), pick: Some(KeywordPick::Longest) });
+        let longest = project.clone();
+        assert_eq!(pixel_box(&green_pixels(&frame(&longest, 350_000))), Some(area));
+        let ClipContent::Text { text, .. } = &mut project.tracks[1].clips[0].content else { panic!() };
+        *text = "Kůň úpěl ódy!".into();
+        assert!(green_pixels(&frame(&project, 350_000)).is_empty());
+    }
+
+    #[test]
+    fn karaoke_without_a_word_being_said_draws_like_plain_text() {
+        let (w, h) = KARAOKE_SIZE;
+        let mut renderer = Renderer::new().unwrap();
+        let plain = karaoke_project(None);
+        let karaoke = karaoke_project(Some("#ffe14d"));
+        let mut words_without_highlight = plain.clone();
+        // Plain text keeps its words: without a highlight they change nothing, mid-word either.
+        for t in [350_000, 200_000] {
+            let before = renderer.render(&plain, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
+            let ClipContent::Text { words, .. } = &mut words_without_highlight.tracks[1].clips[0].content else {
+                panic!()
+            };
+            words.clear();
+            let without =
+                renderer.render(&words_without_highlight, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
+            assert!(before == without, "{t}");
+        }
+        // In a gap the karaoke caption is the plain one, pixel for pixel.
+        let gap = |project: &Project, renderer: &mut Renderer| {
+            renderer.render(project, KARAOKE_START + 350_000, w, h, Wait::Exact, false).unwrap()
+        };
+        assert!(gap(&karaoke, &mut renderer) == gap(&plain, &mut Renderer::new().unwrap()));
+    }
+
+    #[test]
+    fn karaoke_turns_off_when_the_text_gains_or_loses_words() {
+        let (w, h) = KARAOKE_SIZE;
+        let mut renderer = Renderer::new().unwrap();
+        for text in ["Kůň úpěl", "Kůň úpěl ódy navíc", "Kůň úpěl  ódy", "Kůň\núpěl ódy", " Kůň úpěl ódy", ""]
+        {
+            let mut project = karaoke_project(Some("#ffe14d"));
+            let id = project.tracks[1].clips[0].id.clone();
+            let edit = serde_json::from_value(serde_json::json!({"type": "updateClip", "clipId": id, "text": text}));
+            project.apply(edit.unwrap()).unwrap();
+            for t in [200_000, 550_000, 850_000] {
+                let frame = renderer.render(&project, KARAOKE_START + t, w, h, Wait::Exact, false).unwrap();
+                assert!(karaoke_pixels(&frame).0.is_empty(), "{text:?} at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn karaoke_lays_a_caption_out_once_and_paints_each_word_once() {
+        let project = karaoke_project(Some("#ffe14d"));
+        let mut text = TextRenderer::new();
+        // Every frame of the caption at 30 fps and at 60 fps, twice: playback, scrubbing back and export.
+        for _ in 0..2 {
+            for t in (KARAOKE_START..KARAOKE_START + 1_500_000).step_by(16_667) {
+                for visible in visible_clips(&project.tracks[1], t) {
+                    placement(&project, visible, t, 1.0, &mut text).unwrap();
+                }
+            }
+        }
+        // One layout, and one image without a word plus one for each of the three words.
+        assert_eq!(text.stats(), crate::text::TextStats { layouts: 1, paints: 4 });
+    }
+}

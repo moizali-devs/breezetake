@@ -1,0 +1,1394 @@
+//! Restarted sentences and filler words, found in the words of a whole timeline.
+//!
+//! A creator restarts sentences ("Dneska vám ukážu, jak natočit." "Dneska vám ukážu, jak natočit
+//! video za deset minut.") and fills them ("Jakoby, potom řešíte světlo.", "Kamera stojí, ehm,
+//! pevně."). This groups the attempts at one sentence, recommends keeping the best one (`best`) and proposes deleting
+//! the others and the fillers. A sentence that says again the last clause of the
+//! one before it is only for review: words alone cannot tell a retake of that clause from a repetition
+//! the speaker meant. It only reads words: the same words always give the same result, with fixed
+//! thresholds and no ordering taken from maps or sets.
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+
+use nuzky_engine::speech::TimelineWord;
+use serde::Serialize;
+
+/// A pause this long ends a sentence, as in get_transcript.
+const SENTENCE_GAP_US: i64 = 600_000;
+/// A pause this long after "jakoby" or "prostě" sets it apart from the rest of the sentence.
+const FILLER_PAUSE_US: i64 = 150_000;
+const CLEAN_CUT_GAP_US: i64 = 40_000;
+/// A sentence of at most this many compared words may stand between two attempts.
+const ASIDE_WORDS: usize = 3;
+/// A trailing-off attempt is at most this many words.
+const UNFINISHED_WORDS: usize = 12;
+/// A restart inside a sentence repeats at least this many words of its opening, within this many
+/// words of where it began.
+const RESTART_WORDS: usize = 3;
+const RESTART_SPAN: usize = 12;
+/// A sentence that says again the last clause of the previous one shares at least this many words with it.
+const TAIL_WORDS: usize = 4;
+/// A word this long is a content word: said differently instead of misheard, it changes what the
+/// sentence says ("mikrofonu" and "kamery"); shorter ones ("z" and "s") are often misheard.
+const CONTENT_LETTERS: usize = 4;
+/// Two attempts share at least two words with this many letters: "Tak jo." is too little.
+const MIN_SHARED_LETTERS: usize = 6;
+/// Silence this long between two words of an attempt, where no comma or dash parts them, is a pause that breaks it up.
+const MID_PAUSE_US: i64 = 300_000;
+
+/// Hesitation sounds, Czech and English, without diacritics.
+const SOUNDS: &[&str] = &["ehm", "hm", "hmm", "hmmm", "eh", "ee", "eee", "em", "mmm", "um", "umm", "uh", "uhm", "erm"];
+/// Fillers only when a comma or a pause sets them apart: "Jakoby, potom…" but not "Jakoby to
+/// nešlo". "No" is left out because it often answers or negates; "so" and "well" carry meaning.
+const SET_APART: &[&str] = &["jakoby", "proste", "vlastne", "like"];
+/// Words that negate, without diacritics. Czech also negates verbs with "ne-", see `negated`.
+const NEGATIONS: &[&str] = &[
+    "ne", "neni", "nikdy", "nic", "nikdo", "zadny", "zadna", "zadne", "not", "no", "never", "nothing", "nobody", "none",
+];
+/// Number words recognition writes either way: "deset" and "10" are the same.
+const NUMBERS: &[(&str, &str)] = &[
+    ("nula", "0"),
+    ("jeden", "1"),
+    ("jedna", "1"),
+    ("jedno", "1"),
+    ("jednu", "1"),
+    ("dva", "2"),
+    ("dve", "2"),
+    ("tri", "3"),
+    ("ctyri", "4"),
+    ("pet", "5"),
+    ("sest", "6"),
+    ("sedm", "7"),
+    ("osm", "8"),
+    ("devet", "9"),
+    ("deset", "10"),
+    ("jedenact", "11"),
+    ("dvanact", "12"),
+    ("trinact", "13"),
+    ("ctrnact", "14"),
+    ("patnact", "15"),
+    ("sestnact", "16"),
+    ("sedmnact", "17"),
+    ("osmnact", "18"),
+    ("devatenact", "19"),
+    ("dvacet", "20"),
+    ("tricet", "30"),
+    ("ctyricet", "40"),
+    ("padesat", "50"),
+    ("sedesat", "60"),
+    ("sedmdesat", "70"),
+    ("osmdesat", "80"),
+    ("devadesat", "90"),
+    ("sto", "100"),
+    ("tisic", "1000"),
+    ("zero", "0"),
+    ("one", "1"),
+    ("two", "2"),
+    ("three", "3"),
+    ("four", "4"),
+    ("five", "5"),
+    ("six", "6"),
+    ("seven", "7"),
+    ("eight", "8"),
+    ("nine", "9"),
+    ("ten", "10"),
+    ("eleven", "11"),
+    ("twelve", "12"),
+    ("thirteen", "13"),
+    ("fourteen", "14"),
+    ("fifteen", "15"),
+    ("sixteen", "16"),
+    ("seventeen", "17"),
+    ("eighteen", "18"),
+    ("nineteen", "19"),
+    ("twenty", "20"),
+    ("thirty", "30"),
+    ("forty", "40"),
+    ("fifty", "50"),
+    ("sixty", "60"),
+    ("seventy", "70"),
+    ("eighty", "80"),
+    ("ninety", "90"),
+    ("hundred", "100"),
+    ("thousand", "1000"),
+];
+
+/// One attempt at a sentence. Word indices are inclusive timeline word numbers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Attempt {
+    pub from: usize,
+    pub to: usize,
+    pub start_us: i64,
+    pub end_us: i64,
+    pub text: String,
+    /// No later attempt goes on past where this one stops, and no earlier one is clearly longer.
+    pub complete: bool,
+    /// Filler words inside it, after its first word that is not one: those that open it go cleanly before it.
+    pub fillers: usize,
+    /// Words said twice in a row ("ukážu ukážu") or broken off ("nato-").
+    pub stutters: usize,
+    /// Silences of MID_PAUSE_US or more between its words where no comma or dash parts them; one beside a filler word goes
+    /// with it when the filler is cut, so it does not count.
+    pub pauses: usize,
+}
+
+impl Attempt {
+    fn new(words: &[TimelineWord], filler: &[bool], from: usize, to: usize, complete: bool) -> Self {
+        let first = (from..=to).find(|&k| !filler[k]).unwrap_or(to);
+        let tokens: Vec<String> = words[from..=to].iter().map(|w| token(&w.text)).collect();
+        let stutters = (from..=to)
+            .filter(|&k| !filler[k])
+            .filter(|&k| {
+                let said = &tokens[k - from];
+                let broken = words[k].text.trim_end().ends_with('-') && k < to;
+                broken || (k < to && said.chars().count() >= 2 && *said == tokens[k + 1 - from])
+            })
+            .count();
+        let pauses = (from..to)
+            .filter(|&k| !filler[k] && !filler[k + 1])
+            .filter(|&k| !words[k].text.trim_end().ends_with([',', ';', ':', '-', '–', '—', '…']))
+            .filter(|&k| words[k + 1].start_us - words[k].end_us >= MID_PAUSE_US)
+            .count();
+        Attempt {
+            from,
+            to,
+            start_us: words[from].start_us,
+            end_us: words[to].end_us,
+            text: text(words, from, to),
+            complete,
+            fillers: (first..=to).filter(|&k| filler[k]).count(),
+            stutters,
+            pauses,
+        }
+    }
+
+    /// Better is greater: whole, then fewer filler words and stutters, then fewer pauses, then later (`k`).
+    fn rank(&self, k: usize) -> (bool, Reverse<usize>, Reverse<usize>, usize) {
+        (self.complete, Reverse(self.fillers + self.stutters), Reverse(self.pauses), k)
+    }
+}
+
+/// Attempts at one sentence, in timeline order.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RetakeGroup {
+    pub sentences: Vec<Attempt>,
+    /// Index into `sentences` of the attempt to keep: the best one (`best`).
+    pub keep: usize,
+    /// Why it is the best, in a few words: "only whole take", "no filler words or stutters", "fewest pauses
+    /// mid-sentence", "latest of equal takes"...
+    pub why: String,
+    /// Inclusive word ranges of every other attempt.
+    pub delete: Vec<[usize; 2]>,
+}
+
+/// The attempt to keep and why: the whole one with the fewest filler words and stutters, then the fewest pauses, then
+/// the latest, as a creator most often says a sentence again to say it better.
+pub fn best(attempts: &[Attempt]) -> (usize, String) {
+    let order = |k: &usize| attempts[*k].rank(*k);
+    let keep = (0..attempts.len()).max_by_key(order).unwrap_or(0);
+    let Some(next) = (0..attempts.len()).filter(|&k| k != keep).max_by_key(order) else {
+        return (keep, String::new());
+    };
+    let (a, b) = (&attempts[keep], &attempts[next]);
+    let why = if a.complete != b.complete {
+        "only whole take"
+    } else if a.fillers + a.stutters != b.fillers + b.stutters {
+        if a.fillers + a.stutters == 0 { "no filler words or stutters" } else { "fewest filler words and stutters" }
+    } else if a.pauses != b.pauses {
+        if a.pauses == 0 { "no pauses mid-sentence" } else { "fewest pauses mid-sentence" }
+    } else {
+        "latest of equal takes"
+    };
+    (keep, why.to_owned())
+}
+
+/// Filler words, never the meaningful rest of a sentence.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Filler {
+    pub from: usize,
+    pub to: usize,
+    pub text: String,
+}
+
+/// Two consecutive sentences that would be one restarted sentence, but differ in a negation, a
+/// number or a content word, or a sentence and the last clause of the one before it that it says
+/// again. They are not a group and nothing of them is in `suggested_delete`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Review {
+    pub sentences: Vec<Attempt>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Retakes {
+    pub groups: Vec<RetakeGroup>,
+    pub fillers: Vec<Filler>,
+    /// Attempts the speaker gave up on: words that trail off ("Měl jsem několik…") before a new
+    /// sentence starts.
+    pub unfinished: Vec<Filler>,
+    pub review: Vec<Review>,
+    /// Every group's `delete`, every filler and every unfinished attempt, sorted and merged.
+    pub suggested_delete: Vec<[usize; 2]>,
+}
+
+/// A sentence: inclusive words, its fillers and the words compared with other sentences.
+struct Sentence {
+    from: usize,
+    to: usize,
+    /// Last word of the fillers that start it.
+    filler_to: Option<usize>,
+    /// Inclusive word ranges of the fillers inside it.
+    inner: Vec<[usize; 2]>,
+    /// Compared words: word index and normalised token.
+    words: Vec<(usize, String)>,
+}
+
+impl Sentence {
+    fn tokens(&self) -> Vec<&str> {
+        self.words.iter().map(|(_, t)| t.as_str()).collect()
+    }
+}
+
+/// `words` are timeline words in timeline order, numbered as get_transcript numbers them.
+/// `languages` are the recognised languages of their files: filler words are only looked for in
+/// Czech and English, and in files missing from it.
+pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> Retakes {
+    let mut sentences = sentences(words, languages);
+    let said = sentences.len();
+    let mut filler = vec![false; words.len()];
+    for s in &sentences {
+        for [from, to] in s.filler_to.map(|to| [s.from, to]).into_iter().chain(s.inner.iter().copied()) {
+            filler[from..=to].fill(true);
+        }
+    }
+    let mut group_of: Vec<Option<usize>> = vec![None; said];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut pairs: Vec<(usize, usize, String)> = Vec::new();
+    for s in 0..said {
+        // The previous sentence, or the one before it when only a short aside stands between.
+        let aside = s >= 2 && sentences[s - 1].words.len() <= ASIDE_WORDS;
+        let mut paired = false;
+        for p in [s.checked_sub(1), s.checked_sub(2).filter(|_| aside)].into_iter().flatten() {
+            if group_of[p].is_some_and(|g| groups[g].last() != Some(&p)) {
+                continue;
+            }
+            // Every attempt already in the group, `p` last. A short unfinished attempt must not
+            // bridge two different sentences, so the new one has to match all of them.
+            let members = group_of[p].map_or_else(|| vec![p], |g| groups[g].clone());
+            let relations: Vec<(usize, Relation)> =
+                members.iter().map(|&m| (m, relate(&sentences[m], &sentences[s], words, 0))).collect();
+            if matches!(relations.last(), Some((_, Relation::Unrelated))) {
+                continue;
+            }
+            paired = true;
+            if relations.iter().all(|(_, r)| matches!(r, Relation::Same)) {
+                let g = *group_of[p].get_or_insert_with(|| {
+                    groups.push(vec![p]);
+                    groups.len() - 1
+                });
+                groups[g].push(s);
+                group_of[s] = Some(g);
+            } else {
+                pairs.extend(relations.into_iter().filter_map(|(m, r)| match r {
+                    Relation::Differs(reason) => Some((m, s, reason)),
+                    _ => None,
+                }));
+            }
+            break;
+        }
+        let reported = |p: usize| group_of[p].is_some() || pairs.iter().any(|(a, b, _)| *a == p || *b == p);
+        if let Some(p) = s.checked_sub(1).filter(|&p| !paired && !reported(p))
+            && let Some((tail, relation)) = repeated_tail(&sentences[p], &sentences[s], words)
+        {
+            let reason = match relation {
+                Relation::Differs(reason) => format!("repeats the end of the previous sentence, but {reason}"),
+                _ => "repeats the end of the previous sentence".to_owned(),
+            };
+            sentences.push(tail);
+            pairs.push((sentences.len() - 1, s, reason));
+        }
+    }
+    let mut groups: Vec<RetakeGroup> = groups
+        .iter()
+        .map(|members| {
+            let sentences = attempts(members, &sentences, words, &filler);
+            let (keep, why) = best(&sentences);
+            let delete =
+                sentences.iter().enumerate().filter(|(k, _)| *k != keep).map(|(_, a)| [a.from, a.to]).collect();
+            RetakeGroup { sentences, keep, why, delete }
+        })
+        .collect();
+    // Restarts inside a sentence, where recognition put no full stop between the attempts. A
+    // sentence a group already deletes needs no second look.
+    let deleted: Vec<[usize; 2]> = groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
+    let mut reviews_within = Vec::new();
+    for sentence in sentences[..said].iter().filter(|s| !deleted.contains(&[s.from, s.to])) {
+        let (found, review) = restarts_within(sentence, words, &filler);
+        groups.extend(found);
+        reviews_within.extend(review);
+    }
+    groups.sort_by_key(|g| g.sentences[0].from);
+    let mut review: Vec<Review> = pairs
+        .into_iter()
+        .map(|(p, s, reason)| Review { sentences: attempts(&[p, s], &sentences, words, &filler), reason })
+        .collect();
+    review.extend(reviews_within);
+    review.sort_by_key(|r| r.sentences[0].from);
+    let fillers: Vec<Filler> = sentences[..said]
+        .iter()
+        .flat_map(|s| s.filler_to.map(|to| [s.from, to]).into_iter().chain(s.inner.iter().copied()))
+        .map(|[from, to]| Filler { from, to, text: text(words, from, to) })
+        .collect();
+    let grouped: Vec<[usize; 2]> = groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
+    let unfinished: Vec<Filler> = trailing_off(words)
+        .into_iter()
+        .filter(|&[from, to]| !grouped.iter().any(|&[a, b]| a <= from && to <= b))
+        .map(|[from, to]| Filler { from, to, text: text(words, from, to) })
+        .collect();
+    let attempts: Vec<[usize; 2]> = grouped.iter().copied().chain(unfinished.iter().map(|u| [u.from, u.to])).collect();
+    let fillers = cut_cleanly(words, fillers, &attempts);
+    let mut ranges: Vec<[usize; 2]> = grouped
+        .into_iter()
+        .chain(fillers.iter().map(|f| [f.from, f.to]))
+        .chain(unfinished.iter().map(|u| [u.from, u.to]))
+        .collect();
+    ranges.sort_unstable();
+    let mut suggested_delete: Vec<[usize; 2]> = Vec::new();
+    for [from, to] in ranges {
+        match suggested_delete.last_mut() {
+            Some(last) if from <= last[1] + 1 => last[1] = last[1].max(to),
+            _ => suggested_delete.push([from, to]),
+        }
+    }
+    Retakes { groups, fillers, unfinished, review, suggested_delete }
+}
+
+/// The fillers a cut can take without a piece of a word that stays: at least CLEAN_CUT_GAP_US of silence, a frame or
+/// two of measured word times, parts them from a neighbour that stays, unless a cut is there already.
+fn cut_cleanly(words: &[TimelineWord], mut fillers: Vec<Filler>, attempts: &[[usize; 2]]) -> Vec<Filler> {
+    loop {
+        let mut goes = vec![false; words.len()];
+        for &[from, to] in attempts.iter().chain(fillers.iter().map(|f| [f.from, f.to]).collect::<Vec<_>>().iter()) {
+            goes[from..=to].fill(true);
+        }
+        let parted = |a: usize, b: usize| {
+            goes[a] && goes[b]
+                || words[a].clip_id != words[b].clip_id
+                || words[b].start_us - words[a].end_us >= CLEAN_CUT_GAP_US
+        };
+        let clean: Vec<Filler> = fillers
+            .iter()
+            .filter(|f| f.from == 0 || parted(f.from - 1, f.from))
+            .filter(|f| f.to + 1 >= words.len() || parted(f.to, f.to + 1))
+            .cloned()
+            .collect();
+        if clean.len() == fillers.len() {
+            return clean;
+        }
+        fillers = clean;
+    }
+}
+
+/// Words that trail off, ending in an ellipsis, followed in the same file by a new sentence that
+/// recognition starts with a capital letter: "Měl jsem několik… Pak ale přišel…". At most
+/// UNFINISHED_WORDS long, so a long passage that only ends hesitantly stays.
+fn trailing_off(words: &[TimelineWord]) -> Vec<[usize; 2]> {
+    let mut found = Vec::new();
+    // Where the clause that may trail off begins: after a sentence end, a pause, or a comma, so
+    // what the speaker finished saying before it stays.
+    let mut from = 0;
+    for (i, word) in words.iter().enumerate() {
+        let text = word.text.trim();
+        let next = words.get(i + 1).filter(|n| n.asset_id == word.asset_id);
+        let trails = text.ends_with("...") || text.ends_with('…');
+        if trails {
+            let restarts =
+                next.and_then(|n| n.text.trim().chars().find(|c| c.is_alphanumeric())).is_some_and(char::is_uppercase);
+            if restarts && i + 1 - from <= UNFINISHED_WORDS {
+                found.push([from, i]);
+            }
+        }
+        let paused = next.is_none_or(|n| n.start_us - word.end_us >= SENTENCE_GAP_US);
+        if trails || paused || text.ends_with(['.', '!', '?', ',', ';', ':']) {
+            from = i + 1;
+        }
+    }
+    found
+}
+
+/// Restarts inside one sentence: the same opening of at least RESTART_WORDS words said again
+/// within RESTART_SPAN words, as in "Co mi třeba přijde je, co mi třeba přijde je, že…" Each such
+/// chain of attempts is a group that keeps the last one, which runs to the end of the sentence.
+fn restarts_within(sentence: &Sentence, words: &[TimelineWord], filler: &[bool]) -> (Vec<RetakeGroup>, Vec<Review>) {
+    let tokens = sentence.tokens();
+    let n = tokens.len();
+    let opens_alike = |i: usize, j: usize| {
+        (0..RESTART_WORDS).all(|k| alike(tokens[i + k], tokens[j + k]))
+            && (0..RESTART_WORDS).map(|k| tokens[i + k].chars().count()).sum::<usize>() >= MIN_SHARED_LETTERS + 2
+    };
+    let restart = |i: usize| {
+        (i + RESTART_WORDS..=(i + RESTART_SPAN).min(n.saturating_sub(RESTART_WORDS))).find(|&j| opens_alike(i, j))
+    };
+    let word = |k: usize| sentence.words[k].0;
+    let attempt = |from: usize, to: usize, complete: bool| Attempt::new(words, filler, from, to, complete);
+    let (mut found, mut review) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i + 2 * RESTART_WORDS <= n {
+        let Some(next) = restart(i) else {
+            i += 1;
+            continue;
+        };
+        let mut starts = vec![i, next];
+        while let Some(again) = restart(*starts.last().unwrap()) {
+            starts.push(again);
+        }
+        starts.push(n);
+        // An attempt is given up only when the next one says all of it again, give or take
+        // recognition errors; "kávu a mám rád černou čokoládu" says something else, for review.
+        let mut kept = 0;
+        for m in 0..starts.len() - 2 {
+            let (earlier, later) = (&tokens[starts[m]..starts[m + 1]], &tokens[starts[m + 1]..starts[m + 2]]);
+            let found = prefix_match(earlier, later);
+            // Nothing it said may be missing from the next one: "klopový" said once is not a restart.
+            if found.accepted() && found.meaning.is_empty() && found.swapped.is_empty() && found.dropped.is_empty() {
+                kept = m + 1;
+                continue;
+            }
+            let span =
+                |m: usize| (word(starts[m]), if starts[m + 1] == n { sentence.to } else { word(starts[m + 1]) - 1 });
+            let ((a, b), (c, d)) = (span(m), span(m + 1));
+            review.push(Review {
+                sentences: vec![attempt(a, b, true), attempt(c, d, true)],
+                reason: "a restart inside one sentence goes on differently".into(),
+            });
+            break;
+        }
+        if kept > 0 {
+            let end = if starts[kept + 1] == n { sentence.to } else { word(starts[kept + 1]) - 1 };
+            let mut attempts: Vec<Attempt> =
+                (0..kept).map(|m| attempt(word(starts[m]), word(starts[m + 1]) - 1, false)).collect();
+            attempts.push(attempt(word(starts[kept]), end, true));
+            let (keep, why) = best(&attempts);
+            let delete = attempts.iter().enumerate().filter(|(k, _)| *k != keep).map(|(_, a)| [a.from, a.to]).collect();
+            found.push(RetakeGroup { keep, why, sentences: attempts, delete });
+        }
+        i = starts[starts.len() - 2] + RESTART_WORDS;
+    }
+    (found, review)
+}
+
+/// The last clause of `earlier`, after a comma, a semicolon or a colon, that `later` says again: "Máš
+/// stálou práci, a když se tě někdo zeptá na práci, řekneš: Jo, dobrý." "A když se tě někdo zeptá na
+/// práci, řekneš: Jo, dobrý." The longest such clause, compared as a sentence of its own; at least
+/// TAIL_WORDS of its words must be the same, so "a taky kameru" opening another sentence is not reported.
+fn repeated_tail(earlier: &Sentence, later: &Sentence, words: &[TimelineWord]) -> Option<(Sentence, Relation)> {
+    (1..earlier.words.len())
+        .filter(|&k| words[earlier.words[k - 1].0].text.trim_end().ends_with([',', ';', ':']))
+        .map(|k| Sentence {
+            from: earlier.words[k].0,
+            to: earlier.to,
+            filler_to: None,
+            inner: Vec::new(),
+            words: earlier.words[k..].to_vec(),
+        })
+        .find_map(|tail| match relate(&tail, later, words, TAIL_WORDS) {
+            Relation::Unrelated => None,
+            relation => Some((tail, relation)),
+        })
+}
+
+/// Sentences end at . ! ? …, at a pause of SENTENCE_GAP_US and where the timeline moves to
+/// another file: words of two recordings are never one sentence.
+fn sentences(words: &[TimelineWord], languages: &HashMap<String, String>) -> Vec<Sentence> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (i, word) in words.iter().enumerate() {
+        let next = words.get(i + 1);
+        let ends = word.text.trim_end().ends_with(['.', '!', '?', '…'])
+            || next.is_none_or(|n| n.start_us - word.end_us >= SENTENCE_GAP_US || n.asset_id != word.asset_id);
+        if !ends {
+            continue;
+        }
+        // Leading fillers are not compared with other sentences, in any language.
+        let mut k = from;
+        while k <= i && is_filler(words, k, i) {
+            k += 1;
+        }
+        // Inside the sentence a word such as "jakoby" must be set apart before it too: "what it's
+        // like." and "I'd um like, if possible" are not fillers.
+        let mut inner: Vec<[usize; 2]> = Vec::new();
+        let lexical = languages.get(&word.asset_id).is_none_or(|l| matches!(l.as_str(), "cs" | "en"));
+        for j in (k + 1..=i).filter(|_| lexical) {
+            if is_filler(words, j, i) && (sound(&words[j]) || set_apart(words, j - 1)) {
+                match inner.last_mut() {
+                    Some(run) if run[1] + 1 == j => run[1] = j,
+                    _ => inner.push([j, j]),
+                }
+            }
+        }
+        let compared = (k..=i).map(|j| (j, token(&words[j].text))).filter(|(_, t)| !t.is_empty()).collect();
+        let filler_to = (lexical && k > from).then(|| k - 1);
+        out.push(Sentence { from, to: i, filler_to, inner, words: compared });
+        from = i + 1;
+    }
+    out
+}
+
+/// Word `k` of a sentence ending at `last` is a filler when it is a hesitation sound, or a word
+/// such as "jakoby" set apart from what follows by a comma or a pause, or it ends the sentence.
+fn is_filler(words: &[TimelineWord], k: usize, last: usize) -> bool {
+    sound(&words[k]) || SET_APART.contains(&token(&words[k].text).as_str()) && (k == last || set_apart(words, k))
+}
+
+/// A hesitation sound, not a contraction that reads like one: "get 'em".
+fn sound(word: &TimelineWord) -> bool {
+    SOUNDS.contains(&token(&word.text).as_str()) && !word.text.contains(['\'', '’'])
+}
+
+/// A comma or a pause of FILLER_PAUSE_US sets word `k` apart from the word after it.
+fn set_apart(words: &[TimelineWord], k: usize) -> bool {
+    words[k].text.trim_end().ends_with([',', ';', ':', '…', '-', '–', '—'])
+        || words[k + 1].start_us - words[k].end_us >= FILLER_PAUSE_US
+}
+
+enum Relation {
+    Unrelated,
+    /// One is the start of the other, or both say the same, give or take recognition errors.
+    Same,
+    /// As Same, except for a negation or a number.
+    Differs(String),
+}
+
+/// The two say at least `min_words` of the same words, besides what `Match::accepted` asks.
+fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_words: usize) -> Relation {
+    let flipped = earlier.words.len() > later.words.len();
+    let (short, long) = if flipped { (later, earlier) } else { (earlier, later) };
+    let found = prefix_match(&short.tokens(), &long.tokens());
+    if !found.accepted() || found.matched < min_words {
+        return Relation::Unrelated;
+    }
+    // Content words of the earlier attempt the later does not say: "klopový" said once is not a retake.
+    // A later attempt that stops two words or more before the earlier one ends is cut short, and the
+    // earlier one is kept.
+    let lost: &[usize] = match flipped {
+        false => &found.dropped,
+        true if long.words.len() - found.end >= 2 => &[],
+        true => &found.unsaid,
+    };
+    if found.meaning.is_empty() && found.swapped.is_empty() && lost.is_empty() {
+        return Relation::Same;
+    }
+    let said = |sentence: &Sentence, k: Option<usize>| match k {
+        Some(k) => format!("\"{}\"", bare(&words[sentence.words[k].0].text)),
+        None => "nothing".to_owned(),
+    };
+    let reasons: Vec<String> = found
+        .meaning
+        .iter()
+        .map(|&(s, l, what)| {
+            let (e, l) = if flipped { (said(long, l), said(short, s)) } else { (said(short, s), said(long, l)) };
+            format!("a {what} differs: the earlier says {e}, the later {l}")
+        })
+        .chain(found.swapped.iter().map(|&(s, l)| {
+            let (e, l) = if flipped {
+                (said(long, Some(l)), said(short, Some(s)))
+            } else {
+                (said(short, Some(s)), said(long, Some(l)))
+            };
+            format!("a word differs: the earlier says {e}, the later {l}")
+        }))
+        .chain(lost.iter().map(|&k| format!("only the earlier says {}", said(earlier, Some(k)))))
+        .collect();
+    Relation::Differs(reasons.join("; "))
+}
+
+/// How a sentence lines up with the start of a longer one.
+struct Match {
+    short: usize,
+    /// Words of the longer sentence the shorter one covers.
+    end: usize,
+    edits: usize,
+    matched: usize,
+    matched_letters: usize,
+    /// Edits that change meaning: positions in the short and long sentence, and what differs.
+    meaning: Vec<(Option<usize>, Option<usize>, &'static str)>,
+    /// Content words said differently, not misheard: positions in the short and long sentence.
+    /// They count as edits, and they make the pair one to review rather than a restart.
+    swapped: Vec<(usize, usize)>,
+    /// Content words of the short sentence the long one does not say.
+    dropped: Vec<usize>,
+    /// Content words of the long sentence the short one does not say, past its end too.
+    unsaid: Vec<usize>,
+}
+
+impl Match {
+    /// Mostly the same words: at most one edit per four words, besides those changing meaning.
+    fn accepted(&self) -> bool {
+        self.matched >= 2
+            && self.matched_letters >= MIN_SHARED_LETTERS
+            && self.edits - self.meaning.len() <= self.short / 4
+    }
+}
+
+/// Aligns all of `short` with the best start of `long` by edits of whole words.
+fn prefix_match(short: &[&str], long: &[&str]) -> Match {
+    let (n, m) = (short.len(), long.len());
+    // An unfinished attempt may stop inside its last word: "natoč" is the start of "natočit".
+    let same = |i: usize, j: usize| {
+        alike(short[i], long[j]) || (i + 1 == n && short[i].chars().count() >= 2 && long[j].starts_with(short[i]))
+    };
+    let mut cost = vec![vec![0usize; m + 1]; n + 1];
+    cost[0] = (0..=m).collect();
+    for (i, row) in cost.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let step = usize::from(!same(i - 1, j - 1));
+            cost[i][j] = (cost[i - 1][j - 1] + step).min(cost[i - 1][j] + 1).min(cost[i][j - 1] + 1);
+        }
+    }
+    // The cheapest end, then the one closest to the short sentence's length, then the earlier.
+    let end = (0..=m).min_by_key(|&j| (cost[n][j], j.abs_diff(n), j)).unwrap_or(0);
+    // A content word the other sentence does not say. A stutter, "ukážu ukážu" repeating it right away,
+    // loses nothing when the other sentence says it once.
+    let missing = |words: &[&str], k: usize, other: &[&str]| {
+        let stuttered = |next: Option<&&str>| next.is_some_and(|w| alike(w, words[k]));
+        let stutter = stuttered(k.checked_sub(1).and_then(|p| words.get(p))) || stuttered(words.get(k + 1));
+        content(words[k]) && !(stutter && other.iter().any(|w| alike(w, words[k])))
+    };
+    let mut found = Match {
+        short: n,
+        end,
+        edits: cost[n][end],
+        matched: 0,
+        matched_letters: 0,
+        meaning: Vec::new(),
+        swapped: Vec::new(),
+        dropped: Vec::new(),
+        unsaid: (end..m).filter(|&j| missing(long, j, short)).collect(),
+    };
+    let (mut i, mut j) = (n, end);
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && same(i - 1, j - 1) && cost[i][j] == cost[i - 1][j - 1] {
+            found.matched += 1;
+            found.matched_letters += short[i - 1].chars().count();
+            (i, j) = (i - 1, j - 1);
+        } else if i > 0 && j > 0 && cost[i][j] == cost[i - 1][j - 1] + 1 {
+            if let Some(what) = meaning((short[i - 1], i - 1), (long[j - 1], j - 1)) {
+                found.meaning.push((Some(i - 1), Some(j - 1), what));
+            } else if content(short[i - 1]) && content(long[j - 1]) {
+                found.swapped.push((i - 1, j - 1));
+            }
+            (i, j) = (i - 1, j - 1);
+        } else if i > 0 && cost[i][j] == cost[i - 1][j] + 1 {
+            if let Some(what) = lone_meaning(short[i - 1], i - 1) {
+                found.meaning.push((Some(i - 1), None, what));
+            } else if missing(short, i - 1, long) {
+                found.dropped.push(i - 1);
+            }
+            i -= 1;
+        } else {
+            if let Some(what) = lone_meaning(long[j - 1], j - 1) {
+                found.meaning.push((None, Some(j - 1), what));
+            } else if missing(long, j - 1, short) {
+                found.unsaid.push(j - 1);
+            }
+            j -= 1;
+        }
+    }
+    found.meaning.reverse();
+    found.swapped.reverse();
+    found.dropped.reverse();
+    found.unsaid.sort_unstable();
+    found
+}
+
+fn content(token: &str) -> bool {
+    token.chars().count() >= CONTENT_LETTERS
+}
+
+/// Words at these positions that differ in what they say rather than in how they were recognised.
+fn meaning((a, at): (&str, usize), (b, bt): (&str, usize)) -> Option<&'static str> {
+    if negated(a, b) { Some("negation") } else { lone_meaning(a, at).or(lone_meaning(b, bt)) }
+}
+
+/// A number or a negation said in only one of the sentences. A sentence that opens with "no" is
+/// usually Czech "well", not a negation.
+fn lone_meaning(token: &str, position: usize) -> Option<&'static str> {
+    if numeric(token) {
+        Some("number")
+    } else if NEGATIONS.contains(&token) && !(token == "no" && position == 0) {
+        Some("negation")
+    } else {
+        None
+    }
+}
+
+fn numeric(token: &str) -> bool {
+    !token.is_empty() && token.chars().all(|c| c.is_ascii_digit())
+}
+
+/// "musí" and "nemusí", "je" and "není", "do" and "don't".
+fn negated(a: &str, b: &str) -> bool {
+    let one_way = |x: &str, y: &str| {
+        x.strip_prefix("ne") == Some(y)
+            || x.strip_suffix("nt") == Some(y)
+            || matches!((x, y), ("neni", "je") | ("cant", "can") | ("wont", "will"))
+    };
+    one_way(a, b) || one_way(b, a)
+}
+
+/// The same word, allowing recognition errors: a letter in words of four to six letters, two in
+/// longer ones ("stříhám" heard as "stvíchám"). Short words, numbers and negations must match.
+fn alike(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    // "nikdy" and "někdy" are a letter apart and mean the opposite.
+    if numeric(a) || numeric(b) || negated(a, b) || NEGATIONS.contains(&a) || NEGATIONS.contains(&b) {
+        return false;
+    }
+    let allowed = match a.chars().count().min(b.chars().count()) {
+        0..=3 => return false,
+        4..=6 => 1,
+        _ => 2,
+    };
+    distance(a, b) <= allowed
+}
+
+/// Levenshtein distance in letters.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &y) in b.iter().enumerate() {
+            let next = (diagonal + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], filler: &[bool]) -> Vec<Attempt> {
+    members
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| {
+            let s = &sentences[i];
+            // Cut short: a later attempt goes on past where it stops, or an earlier one by two words or more.
+            let short = members.iter().enumerate().any(|(l, &j)| {
+                let found = prefix_match(&s.tokens(), &sentences[j].tokens());
+                l != k && found.accepted() && sentences[j].words.len() - found.end >= if l > k { 1 } else { 2 }
+            });
+            Attempt::new(words, filler, s.from, s.to, !short)
+        })
+        .collect()
+}
+
+fn text(words: &[TimelineWord], from: usize, to: usize) -> String {
+    words[from..=to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")
+}
+
+/// The word without surrounding punctuation, as said.
+fn bare(text: &str) -> &str {
+    text.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// Lowercase letters and digits without diacritics, number words as digits.
+pub fn token(text: &str) -> String {
+    let token: String = text.chars().flat_map(char::to_lowercase).map(fold).filter(|c| c.is_alphanumeric()).collect();
+    match NUMBERS.iter().find(|(word, _)| *word == token) {
+        Some((_, digits)) => (*digits).to_owned(),
+        None => token,
+    }
+}
+
+fn fold(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ą' => 'a',
+        'č' | 'ć' | 'ç' => 'c',
+        'ď' => 'd',
+        'é' | 'è' | 'ê' | 'ë' | 'ě' | 'ę' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ľ' | 'ĺ' | 'ł' => 'l',
+        'ň' | 'ń' | 'ñ' => 'n',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ő' => 'o',
+        'ř' | 'ŕ' => 'r',
+        'š' | 'ś' => 's',
+        'ť' => 't',
+        'ú' | 'ù' | 'û' | 'ü' | 'ů' | 'ű' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ž' | 'ź' | 'ż' => 'z',
+        c => c,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes of sentences, each followed by its pause in microseconds, laid out back to back on
+    /// the timeline as one clip per take. Words inside a sentence are 100 ms apart.
+    fn timeline(takes: &[&[(&str, i64)]]) -> Vec<TimelineWord> {
+        let mut words = Vec::new();
+        let mut t = 300_000;
+        for (take, sentences) in takes.iter().enumerate() {
+            let source = t;
+            for (sentence, pause) in sentences.iter() {
+                for text in sentence.split(' ') {
+                    words.push(TimelineWord {
+                        start_us: t,
+                        end_us: t + 280_000,
+                        text: format!(" {text}"),
+                        probability: 0.9,
+                        clip_id: format!("clip-{take}"),
+                        asset_id: format!("reel-{take}"),
+                        source_start_us: t - source,
+                    });
+                    t += 380_000;
+                }
+                t += pause - 100_000;
+            }
+        }
+        words
+    }
+
+    /// What Whisper large-v3-turbo-q5_0 recognised in tmp-test/reel-1..3.mp4, misheard words
+    /// and full stops after unfinished attempts included.
+    fn reel() -> Vec<TimelineWord> {
+        timeline(&[
+            &[
+                ("Dneska vám ukážu, jak natočit.", 900_000),
+                ("Dneska vám ukážu, jak natočit video.", 1_100_000),
+                ("Dneska vám ukážu, jak natočit video za 10 minut.", 2_400_000),
+                ("Ehm, nejdžív potřebujete dobrý mikrofon.", 800_000),
+            ],
+            &[
+                ("Mikrofon vejte co nejblíž k puse.", 2_200_000),
+                ("Jakoby, potom rešíte světlo z oka.", 900_000),
+                ("Kamera musí stát.", 1_000_000),
+                ("Kamera musí stát pevně na stativu.", 800_000),
+            ],
+            &[
+                ("Prostě, hotové video nachrajte na Instagram a TikTok.", 2_600_000),
+                ("Celé to zabere 10 minut.", 1_200_000),
+                ("Napište mi do komentáře, co chcete vidět díšně.", 600_000),
+            ],
+        ])
+    }
+
+    fn texts(group: &RetakeGroup) -> Vec<(&str, bool)> {
+        group.sentences.iter().map(|a| (a.text.as_str(), a.complete)).collect()
+    }
+
+    fn one(sentences: &[(&str, i64)]) -> Retakes {
+        retakes(&timeline(&[sentences]), &HashMap::new())
+    }
+
+    #[test]
+    fn the_reel_takes_give_two_restarted_sentences_and_three_leading_fillers() {
+        let words = reel();
+        let found = retakes(&words, &HashMap::new());
+        assert_eq!(found.groups.len(), 2, "{found:#?}");
+        assert_eq!(
+            texts(&found.groups[0]),
+            [
+                ("Dneska vám ukážu, jak natočit.", false),
+                ("Dneska vám ukážu, jak natočit video.", false),
+                ("Dneska vám ukážu, jak natočit video za 10 minut.", true)
+            ]
+        );
+        assert_eq!((found.groups[0].keep, &found.groups[0].delete), (2, &vec![[0, 4], [5, 10]]));
+        assert_eq!(
+            texts(&found.groups[1]),
+            [("Kamera musí stát.", false), ("Kamera musí stát pevně na stativu.", true)]
+        );
+        assert_eq!((found.groups[1].keep, &found.groups[1].delete), (1, &vec![[37, 39]]));
+        let fillers: Vec<_> = found.fillers.iter().map(|f| (f.from, f.to, f.text.as_str())).collect();
+        assert_eq!(fillers, [(20, 20, "Ehm,"), (31, 31, "Jakoby,"), (46, 46, "Prostě,")]);
+        assert!(found.review.is_empty(), "{:#?}", found.review);
+        assert_eq!(found.suggested_delete, [[0, 10], [20, 20], [31, 31], [37, 39], [46, 46]]);
+        let kept = &found.groups[0].sentences[2];
+        assert_eq!((kept.from, kept.to, kept.start_us, kept.end_us), (11, 19, words[11].start_us, words[19].end_us));
+        // The same words give byte-identical output.
+        let json = serde_json::to_string(&found).unwrap();
+        assert_eq!(json, serde_json::to_string(&retakes(&reel(), &HashMap::new())).unwrap());
+    }
+
+    #[test]
+    fn a_whole_sentence_said_twice_keeps_the_second() {
+        let found =
+            one(&[("Kamera musí stát pevně na stativu.", 900_000), ("Kamera musí stát pevně na stativu.", 900_000)]);
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(texts(&found.groups[0]).iter().map(|t| t.1).collect::<Vec<_>>(), [true, true]);
+        assert_eq!((found.groups[0].keep, &found.groups[0].delete), (1, &vec![[0, 5]]));
+    }
+
+    /// The best take stays, not the last: a whole one, then the one without stumbles, then without pauses
+    /// mid-sentence; between equal takes the latest.
+    #[test]
+    fn the_best_take_is_kept_and_says_why() {
+        let kept = |found: &Retakes| found.groups.iter().map(|g| (g.keep, g.why.clone())).collect::<Vec<_>>();
+        let clean = "Kamera musí stát pevně na stativu.";
+        let found = one(&[(clean, 900_000), ("Kamera musí stát stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(0, "no filler words or stutters".to_owned())], "{found:#?}");
+        assert_eq!(found.groups[0].sentences.iter().map(|a| a.stutters).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(found.suggested_delete, [[6, 12]]);
+        let found = one(&[(clean, 900_000), ("Kamera musí, ehm, stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(0, "no filler words or stutters".to_owned())], "{found:#?}");
+        assert_eq!(found.groups[0].sentences[1].fillers, 1);
+        // A filler that opens a take goes cleanly before it, so it does not count against the take.
+        let found = one(&[(clean, 900_000), ("Ehm, kamera musí stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(1, "latest of equal takes".to_owned())], "{found:#?}");
+        // A whole take is better than a clean one that stops early.
+        let found = one(&[("Kamera musí stát.", 900_000), ("Kamera musí stát stát pevně na stativu.", 900_000)]);
+        assert_eq!(kept(&found), [(1, "only whole take".to_owned())], "{found:#?}");
+        // A pause mid-sentence breaks a take up; one after a comma does not.
+        let paused = |after: usize, text: &str| {
+            let mut words = timeline(&[&[(clean, 900_000), (text, 900_000)]]);
+            for w in &mut words[6 + after + 1..] {
+                w.start_us += 350_000;
+                w.end_us += 350_000;
+            }
+            retakes(&words, &HashMap::new())
+        };
+        let found = paused(2, clean);
+        assert_eq!(kept(&found), [(0, "no pauses mid-sentence".to_owned())], "{found:#?}");
+        assert_eq!(found.groups[0].sentences.iter().map(|a| a.pauses).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(kept(&paused(2, "Kamera musí stát, pevně na stativu.")), [(1, "latest of equal takes".to_owned())]);
+    }
+
+    #[test]
+    fn an_unfinished_last_attempt_keeps_the_complete_one_before_it() {
+        let found = one(&[
+            ("Kamera musí stát pevně na stativu.", 900_000),
+            ("Kamera musí stát.", 900_000),
+            ("Celé to zabere deset minut.", 900_000),
+        ]);
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(
+            texts(&found.groups[0]),
+            [("Kamera musí stát pevně na stativu.", true), ("Kamera musí stát.", false)]
+        );
+        assert_eq!((found.groups[0].keep, &found.groups[0].delete), (0, &vec![[6, 8]]));
+        // A last attempt only a word shorter is still complete: the creator's latest take stays.
+        let found = one(&[
+            ("Kamera musí stát pevně na stativu, jo.", 900_000),
+            ("Kamera musí stát pevně na stativu.", 900_000),
+        ]);
+        assert_eq!(found.groups[0].keep, 1);
+    }
+
+    #[test]
+    fn an_attempt_cut_off_at_the_end_of_one_clip_groups_with_the_next_clip() {
+        // No full stop and only 50 ms on the timeline between the clips, but two files.
+        let mut words = timeline(&[&[("Kamera musí stát", 0)], &[("Kamera musí stát pevně na stativu.", 900_000)]]);
+        let gap = words[3].start_us - words[2].end_us - 50_000;
+        for w in &mut words[3..] {
+            w.start_us -= gap;
+            w.end_us -= gap;
+        }
+        let found = retakes(&words, &HashMap::new());
+        assert_eq!(found.groups.len(), 1, "{found:#?}");
+        assert_eq!((found.groups[0].keep, &found.groups[0].delete), (1, &vec![[0, 2]]));
+    }
+
+    #[test]
+    fn sentences_that_only_open_alike_are_not_retakes() {
+        // The same opening several sentences later, and different sentences in a row.
+        let found = one(&[
+            ("Dneska vám ukážu, jak natočit video.", 900_000),
+            ("Mikrofon dejte co nejblíž k puse.", 900_000),
+            ("Potom řešíte světlo z okna.", 900_000),
+            ("Dneska vám ukážu, jak natočit video.", 900_000),
+            ("Dneska vám ukážu, jak ho sestříhat.", 900_000),
+            ("Kamera musí stát pevně.", 900_000),
+            ("Kamera musí mít dobré světlo.", 900_000),
+            ("Tak jo.", 900_000),
+            ("Tak jo, jdeme na to.", 900_000),
+        ]);
+        assert!(found.groups.is_empty(), "{:#?}", found.groups);
+        assert!(found.review.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn a_short_unfinished_attempt_does_not_join_two_different_sentences() {
+        let found = one(&[
+            ("Kamera musí stát pevně na stativu.", 900_000),
+            ("Kamera musí.", 900_000),
+            ("Kamera musí být čistá.", 900_000),
+        ]);
+        assert_eq!(found.groups.len(), 1, "{found:#?}");
+        assert_eq!(texts(&found.groups[0]), [("Kamera musí stát pevně na stativu.", true), ("Kamera musí.", false)]);
+        assert_eq!(found.suggested_delete, [[6, 7]]);
+    }
+
+    #[test]
+    fn a_negation_or_a_number_difference_is_named_and_not_deleted() {
+        let found = one(&[
+            ("Kamera nemusí stát na stativu.", 900_000),
+            ("Kamera musí stát na stativu.", 900_000),
+            ("Celé to zabere 10 minut.", 900_000),
+            ("Celé to zabere 15 minut.", 900_000),
+        ]);
+        assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+        let reasons: Vec<&str> = found.review.iter().map(|r| r.reason.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "a negation differs: the earlier says \"nemusí\", the later \"musí\"",
+                "a number differs: the earlier says \"10\", the later \"15\""
+            ]
+        );
+        assert_eq!(found.review[1].sentences.iter().map(|a| a.from).collect::<Vec<_>>(), [10, 15]);
+        // A negation the later attempt adds, and the same number written as a word.
+        let found = one(&[("I do want to show it.", 900_000), ("I do not want to show it.", 900_000)]);
+        assert_eq!(found.review.len(), 1, "{found:#?}");
+        assert!(found.review[0].reason.contains("the earlier says nothing, the later \"not\""), "{found:#?}");
+        let found = one(&[("Celé to zabere deset minut.", 900_000), ("Celé to zabere 10 minut.", 900_000)]);
+        assert_eq!((found.groups.len(), found.review.len()), (1, 0), "{found:#?}");
+    }
+
+    /// Nearly the same sentences that say different things are for review, never deleted.
+    #[test]
+    fn a_different_word_or_a_sometimes_for_a_never_is_reviewed_not_deleted() {
+        let found = one(&[
+            ("Tohle se nikdy nepovede.", 900_000),
+            ("Tohle se někdy nepovede.", 900_000),
+            ("Teď ukážu nastavení mikrofonu.", 900_000),
+            ("Teď ukážu nastavení kamery.", 900_000),
+        ]);
+        assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+        let reasons: Vec<&str> = found.review.iter().map(|r| r.reason.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "a negation differs: the earlier says \"nikdy\", the later \"někdy\"",
+                "a word differs: the earlier says \"mikrofonu\", the later \"kamery\""
+            ]
+        );
+        // An attempt that stops inside its last word is still the start of the next one.
+        let found = one(&[("Dneska vám ukážu, jak natoč", 900_000), ("Dneska vám ukážu, jak natočit video.", 900_000)]);
+        assert_eq!((found.groups.len(), found.groups[0].keep), (1, 1), "{found:#?}");
+        // A word only the earlier complete attempt says, in its middle or as its last word.
+        for (earlier, later, word) in [
+            ("Použijte ten malý klopový mikrofon venku.", "Použijte ten malý mikrofon venku.", "klopový"),
+            ("Použijte ten malý klopový mikrofon.", "Použijte ten malý mikrofon na rozhovory.", "klopový"),
+            ("Použijte ten malý mikrofon venku.", "Použijte ten malý mikrofon.", "venku"),
+        ] {
+            let found = one(&[(earlier, 900_000), (later, 900_000)]);
+            assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+            let reasons: Vec<&str> = found.review.iter().map(|r| r.reason.as_str()).collect();
+            assert_eq!(reasons, [format!("only the earlier says \"{word}\"")], "{found:#?}");
+        }
+        // A word stuttered twice is said by the later attempt too: still a retake.
+        let found = one(&[
+            ("Dneska vám ukážu ukážu jak natočit video.", 900_000),
+            ("Dneska vám ukážu jak natočit video.", 900_000),
+        ]);
+        assert!(found.review.is_empty(), "{found:#?}");
+        assert_eq!((found.groups.len(), found.groups[0].keep), (1, 1), "{found:#?}");
+        // The same word said again elsewhere is no stutter: "malý pokoj" is lost.
+        let found = one(&[
+            ("Použijte malý mikrofon jen pro malý pokoj bez ozvěny.", 900_000),
+            ("Použijte malý mikrofon jen pro pokoj bez ozvěny.", 900_000),
+        ]);
+        let reasons: Vec<&str> = found.review.iter().map(|r| r.reason.as_str()).collect();
+        assert_eq!(reasons, ["only the earlier says \"malý\""], "{found:#?}");
+        // A stuttered word the later attempt leaves out altogether is lost too.
+        let found = one(&[
+            ("Tenhle malý mikrofon můžete používat venku venku i bez ochrany.", 900_000),
+            ("Tenhle malý mikrofon můžete používat i bez ochrany.", 900_000),
+        ]);
+        assert!(found.groups.is_empty() && found.review.len() == 1, "{found:#?}");
+        assert!(found.review[0].reason.contains("only the earlier says \"venku\""), "{found:#?}");
+    }
+
+    /// Recognition often puts no full stop between attempts said in one breath. Only an attempt
+    /// the next one says all of again is given up; one that goes on differently is for review.
+    #[test]
+    fn restarts_inside_one_sentence_keep_the_last_attempt() {
+        let found = one(&[
+            ("Co mi třeba přijde je, co mi třeba přijde je, že má dobrý zvuk.", 900_000),
+            (
+                "Protože jsem si uvědomil, že jsem měl Protože jsem si uvědomil, že jsem měl malý Protože jsem si uvědomil, že mi zmizela úzkost.",
+                900_000,
+            ),
+            ("Ptám se, jestli s ním pracuješ, jestli tě baví, jestli za něj platíš.", 900_000),
+            ("Mám rád černou kávu a mám rád černou čokoládu.", 900_000),
+        ]);
+        let groups: Vec<_> = found.groups.iter().map(|g| (texts(g), g.keep, g.delete.clone())).collect();
+        assert_eq!(groups.len(), 2, "{groups:#?}");
+        assert_eq!(
+            groups[0].0,
+            [("Co mi třeba přijde je,", false), ("co mi třeba přijde je, že má dobrý zvuk.", true)]
+        );
+        assert_eq!((groups[0].1, &groups[0].2), (1, &vec![[0, 4]]));
+        assert_eq!(
+            groups[1].0,
+            [("Protože jsem si uvědomil, že jsem měl", false), ("Protože jsem si uvědomil, že jsem měl malý", true)]
+        );
+        assert_eq!(found.suggested_delete, [[0, 4], [14, 20]], "{found:#?}");
+        let reviewed: Vec<Vec<&str>> =
+            found.review.iter().map(|r| r.sentences.iter().map(|a| a.text.as_str()).collect()).collect();
+        // A word said only in the earlier attempt keeps it for review too.
+        let dropped = one(&[("Použijte ten malý klopový mikrofon, použijte ten malý mikrofon.", 900_000)]);
+        assert!(dropped.groups.is_empty() && dropped.suggested_delete.is_empty(), "{dropped:#?}");
+        assert_eq!(dropped.review.len(), 1, "{dropped:#?}");
+        assert_eq!(
+            reviewed,
+            [
+                vec!["Protože jsem si uvědomil, že jsem měl malý", "Protože jsem si uvědomil, že mi zmizela úzkost."],
+                vec!["Mám rád černou kávu a", "mám rád černou čokoládu."]
+            ]
+        );
+    }
+
+    /// Recognition marks words the speaker trailed off with an ellipsis; a new sentence follows.
+    #[test]
+    fn attempts_that_trail_off_before_a_new_sentence_are_proposed() {
+        let found = one(&[
+            ("Měl jsem několik...", 900_000),
+            ("Pak ale přišel nový model.", 900_000),
+            ("A když se mi podařilo... I když jsme... A když se mi to podařilo, bylo to fajn.", 900_000),
+            ("A pak... jsem to zkusil znovu.", 900_000),
+            ("Na konci jsem prostě...", 900_000),
+        ]);
+        let unfinished: Vec<_> = found.unfinished.iter().map(|u| u.text.as_str()).collect();
+        // "A pak…" goes on in lower case, so it is one sentence; the take's last words have nothing
+        // after them; "A když se mi podařilo…" is already an earlier attempt of a restarted sentence.
+        assert_eq!(unfinished, ["Měl jsem několik...", "I když jsme..."], "{found:#?}");
+        assert_eq!(found.suggested_delete, [[0, 2], [8, 15]], "{found:#?}");
+        // What was finished before a pause or a comma stays; only the clause that trails off goes.
+        let found = one(&[
+            ("Mikrofon má velmi dobrý zvuk", 900_000),
+            ("Ale když...", 900_000),
+            ("Teď ukážu nastavení, ale nejdřív...", 900_000),
+            ("Kamera musí stát.", 900_000),
+        ]);
+        let unfinished: Vec<_> = found.unfinished.iter().map(|u| u.text.as_str()).collect();
+        assert_eq!(unfinished, ["Ale když...", "ale nejdřív..."], "{found:#?}");
+    }
+
+    fn reviewed(found: &Retakes) -> Vec<(&str, Vec<[usize; 2]>)> {
+        found.review.iter().map(|r| (r.reason.as_str(), r.sentences.iter().map(|a| [a.from, a.to]).collect())).collect()
+    }
+
+    /// Words alone cannot tell a retake of a clause from a repetition the speaker meant, so the
+    /// earlier clause, after the comma, and the sentence are for review and nothing of them goes.
+    #[test]
+    fn a_sentence_that_repeats_the_end_of_the_previous_one_is_for_review() {
+        let said = "Máš stálou práci, a když se tě někdo zeptá na práci, řekneš: Jo, dobrý.";
+        let found = one(&[(said, 900_000), ("A když se tě někdo zeptá na práci, řekneš: Jo, dobrý.", 900_000)]);
+        assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+        assert_eq!(reviewed(&found), [("repeats the end of the previous sentence", vec![[3, 13], [14, 24]])]);
+        let found = one(&[(said, 900_000), ("A když se tě někdo zeptá na práci, neřekneš: Jo, dobrý.", 900_000)]);
+        assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+        assert_eq!(
+            reviewed(&found),
+            [(
+                "repeats the end of the previous sentence, but a negation differs: the earlier says \"řekneš\", the later \"neřekneš\"",
+                vec![[3, 13], [14, 24]]
+            )]
+        );
+    }
+
+    /// A repeated clause adds a review pair and deletes nothing that was not deleted without it.
+    #[test]
+    fn a_repeated_end_of_a_sentence_deletes_nothing_more() {
+        // The clause trails off and is unfinished on its own; the sentence after it stays.
+        let found = one(&[
+            ("Teď ukážu nastavení, kamera musí stát pevně na stativu…", 900_000),
+            ("Kamera musí stát pevně.", 900_000),
+        ]);
+        assert_eq!(found.suggested_delete, [[3, 8]], "{found:#?}");
+        assert_eq!(reviewed(&found), [("repeats the end of the previous sentence", vec![[3, 8], [9, 12]])]);
+        // The second sentence is already an attempt of the first: one attempt removed, no second report.
+        let found = one(&[
+            ("Teď ukážu nastavení, kamera musí stát pevně na stativu.", 900_000),
+            ("Teď ukážu nastavení, kamera musí stát pevně.", 900_000),
+            ("Kamera musí stát pevně.", 900_000),
+        ]);
+        assert_eq!(found.groups.iter().map(|g| g.delete.clone()).collect::<Vec<_>>(), [vec![[9, 15]]]);
+        assert_eq!(found.suggested_delete, [[9, 15]], "{found:#?}");
+        assert!(found.review.is_empty(), "{found:#?}");
+        // A sentence already in a review pair is not reported again for its last clause.
+        let found = one(&[
+            ("Teď ukážu nastavení, kamera musí stát pevně na stativu.", 900_000),
+            ("Teď ukážu nastavení, kamera nemusí stát pevně na stativu.", 900_000),
+            ("Kamera nemusí stát pevně na stativu.", 900_000),
+        ]);
+        assert!(found.suggested_delete.is_empty(), "{found:#?}");
+        assert_eq!(reviewed(&found).iter().map(|r| r.1.clone()).collect::<Vec<_>>(), [vec![[0, 8], [9, 17]]]);
+        // The second sentence qualifies the claim the first one rejects: both stay whole.
+        let qualified = ("Kamera musí stát pevně na stativu jen při dlouhé expozici.", 900_000);
+        let found = one(&[("Nevěř tomu, že kamera musí stát pevně na stativu.", 900_000), qualified]);
+        assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+        assert_eq!(found.review.len(), 1, "{found:#?}");
+        let found =
+            one(&[("Spousta lidí na internetu tvrdí, že kamera musí stát pevně na stativu.", 900_000), qualified]);
+        assert!(found.groups.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
+        assert_eq!(reviewed(&found), [("repeats the end of the previous sentence", vec![[5, 11], [12, 21]])]);
+    }
+
+    #[test]
+    fn a_sentence_that_opens_like_a_clause_of_the_previous_one_is_not_its_retake() {
+        for pair in [
+            [
+                ("Mikrofon mám nový, a taky kameru.", 900_000),
+                ("A taky kameru mám novou, koupil jsem ji včera.", 900_000),
+            ],
+            [
+                ("Mám rád kávu, a když se ráno probudím, hned si ji uvařím.", 900_000),
+                ("A když se večer vrátím, jdu spát.", 900_000),
+            ],
+        ] {
+            let found = one(&pair);
+            assert!(found.groups.is_empty() && found.review.is_empty(), "{found:#?}");
+            assert!(found.suggested_delete.is_empty(), "{found:#?}");
+        }
+    }
+
+    #[test]
+    fn recognition_errors_do_not_hide_a_retake() {
+        let found = one(&[
+            ("Ehm, dneska stříhám video z telefonu.", 900_000),
+            ("Dneska stvíchám vydeo s telefonu na notebooku.", 900_000),
+            ("Potom řešíte světlo z okna.", 900_000),
+            ("Potom rešíte světlo z oka a stín.", 900_000),
+            // Whisper heard the reel's first "Kamera musí stát." like this in one run.
+            ("Kamera musí start.", 900_000),
+            ("Kamera musí stát pevně na stativu.", 900_000),
+        ]);
+        assert_eq!(found.groups.len(), 3, "{found:#?}");
+        assert_eq!(found.groups.iter().map(|g| g.keep).collect::<Vec<_>>(), [1, 1, 1]);
+    }
+
+    #[test]
+    fn fillers_that_start_a_sentence_are_proposed() {
+        let found = one(&[
+            ("Jakoby to nešlo.", 900_000),
+            ("To je prostě, jednoduché.", 900_000),
+            ("Ehm.", 900_000),
+            ("Ehm, prostě, kamera stojí.", 900_000),
+            ("Um, like, I think it works.", 900_000),
+            ("No, to je jasné.", 900_000),
+            ("Vlastně jsem to nevěděl.", 900_000),
+        ]);
+        let fillers: Vec<&str> = found.fillers.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(fillers, ["Ehm.", "Ehm, prostě,", "Um, like,"]);
+        // "Ehm." and the next sentence's "Ehm, prostě," are one range: the deletion touches.
+        assert_eq!(found.suggested_delete, [[7, 9], [12, 13]]);
+    }
+
+    /// Inside a sentence a hesitation sound always goes, and a word such as "jakoby" only when a
+    /// comma or a pause sets it apart on both sides.
+    #[test]
+    fn fillers_inside_a_sentence_are_proposed_when_set_apart() {
+        let found = one(&[
+            ("Kamera stojí ehm pevně na stativu.", 900_000),
+            ("Mluvte, jakoby, ke kamarádovi.", 900_000),
+            ("Vypadá to jakoby snadno.", 900_000),
+            ("To je prostě, jednoduché.", 900_000),
+            ("Světlo dejte, ehm, prostě, z boku.", 900_000),
+            ("I'd like, if possible, a coffee.", 900_000),
+            ("I'll get 'em tomorrow.", 900_000),
+            ("I'd um like, if possible, a coffee.", 900_000),
+        ]);
+        let fillers: Vec<_> = found.fillers.iter().map(|f| (f.from, f.to, f.text.as_str())).collect();
+        assert_eq!(fillers, [(2, 2, "ehm"), (7, 7, "jakoby,"), (20, 21, "ehm, prostě,"), (35, 35, "um")]);
+        assert_eq!(found.suggested_delete, [[2, 2], [7, 7], [20, 21], [35, 35]]);
+        // Restarted sentences are found as before: the filler inside is compared like any word.
+        let found = one(&[("Kamera musí, ehm, stát.", 900_000), ("Kamera musí stát pevně na stativu.", 900_000)]);
+        assert_eq!(found.groups[0].delete, [[0, 3]]);
+        assert_eq!(found.suggested_delete, [[0, 3]]);
+    }
+
+    /// A filler said straight into the word after it, or straight after the word before it, cannot be cut without a
+    /// piece of that word, so it stays; one with a little silence on both sides goes, and a neighbour that goes with it
+    /// needs no silence.
+    #[test]
+    fn a_filler_without_silence_next_to_a_word_it_leaves_is_not_cut() {
+        let words = |gaps: [i64; 3]| {
+            let mut t = 0;
+            ["Kamera", "ehm", "stojí", "pevně."]
+                .iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    t += if i == 0 { 0 } else { gaps[i - 1] };
+                    let word = TimelineWord {
+                        start_us: t,
+                        end_us: t + 300_000,
+                        text: (*text).into(),
+                        probability: 0.9,
+                        clip_id: "clip".into(),
+                        asset_id: "take".into(),
+                        source_start_us: t,
+                    };
+                    t += 300_000;
+                    word
+                })
+                .collect::<Vec<_>>()
+        };
+        let cut = |gaps| retakes(&words(gaps), &HashMap::new()).suggested_delete;
+        assert_eq!(cut([CLEAN_CUT_GAP_US, CLEAN_CUT_GAP_US, 100_000]), [[1, 1]]);
+        assert!(cut([CLEAN_CUT_GAP_US, CLEAN_CUT_GAP_US - 1, 100_000]).is_empty());
+        assert!(cut([0, 200_000, 100_000]).is_empty());
+        assert!(retakes(&words([200_000, 0, 100_000]), &HashMap::new()).fillers.is_empty());
+
+        let mut glued = words([200_000, 0, 100_000]);
+        glued[2].clip_id = "next".into();
+        assert_eq!(retakes(&glued, &HashMap::new()).suggested_delete, [[1, 1]], "a cut is there already");
+    }
+
+    /// A pause of FILLER_PAUSE_US on both sides sets "jakoby" apart; a microsecond less does not.
+    #[test]
+    fn a_filler_inside_a_sentence_needs_the_whole_pause_on_both_sides() {
+        let words = |before: i64, after: i64| {
+            let mut t = 0;
+            ["Je", "to", "jakoby", "snadné."]
+                .iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    t += [0, 100_000, before, after][i];
+                    let word = TimelineWord {
+                        start_us: t,
+                        end_us: t + 300_000,
+                        text: (*text).into(),
+                        probability: 0.9,
+                        clip_id: "clip".into(),
+                        asset_id: "take".into(),
+                        source_start_us: t,
+                    };
+                    t += 300_000;
+                    word
+                })
+                .collect::<Vec<_>>()
+        };
+        let fillers =
+            |w: Vec<TimelineWord>| retakes(&w, &HashMap::new()).fillers.iter().map(|f| f.from).collect::<Vec<_>>();
+        assert_eq!(fillers(words(FILLER_PAUSE_US, FILLER_PAUSE_US)), [2]);
+        assert!(fillers(words(FILLER_PAUSE_US - 1, FILLER_PAUSE_US)).is_empty());
+        assert!(fillers(words(FILLER_PAUSE_US, FILLER_PAUSE_US - 1)).is_empty());
+    }
+
+    /// In other languages the words can mean something: German "Um zehn Uhr" is "at ten".
+    #[test]
+    fn filler_words_are_only_looked_for_in_czech_and_english() {
+        let words = timeline(&[
+            &[("Ehm, kamera stojí ehm pevně.", 900_000)],
+            &[("Um zehn Uhr steht die Kamera.", 900_000), ("Um zehn Uhr steht die Kamera fest.", 900_000)],
+        ]);
+        let languages = HashMap::from([("reel-0".to_owned(), "cs".to_owned()), ("reel-1".to_owned(), "de".to_owned())]);
+        let found = retakes(&words, &languages);
+        let fillers: Vec<&str> = found.fillers.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(fillers, ["Ehm,", "ehm"]);
+        // Restarted sentences are found as before.
+        assert_eq!(found.groups.iter().map(|g| g.delete.clone()).collect::<Vec<_>>(), [vec![[5, 10]]]);
+    }
+}

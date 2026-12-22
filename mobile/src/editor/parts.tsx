@@ -1,0 +1,386 @@
+import { Check } from 'lucide-react-native';
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import {
+  Keyboard,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Glass } from '../Glass';
+import { color, font, liquidGlass } from '../theme';
+import { Slider } from './panels/Slider';
+import { coverBottom, openPanel, useEditorWidth } from './state';
+
+/** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
+ * over the selected item's toolbar. */
+export function PanelFrame({ children, gap, above }: { children: ReactNode; gap?: number; above?: boolean }) {
+  const insets = useSafeAreaInsets();
+  const width = useEditorWidth();
+  const content = (
+    <View style={[above ? styles.content : styles.dockContent, { gap: gap ?? (above ? 8 : 10) }, liquidGlass && { width: width - 24 }]}>
+      {children}
+    </View>
+  );
+  if (liquidGlass) {
+    if (above)
+      return (
+        <Glass radius={24} tint={PANEL_TINT} shadow={PANEL_SHADOW} fill style={styles.above}>
+          {content}
+        </Glass>
+      );
+    const bottom = Math.max(insets.bottom - 8, 12);
+    return (
+      <View style={[styles.floating, { bottom }]} onLayout={coverBottom(bottom)}>
+        <Glass radius={28} tint={PANEL_TINT} shadow={PANEL_SHADOW} fill style={styles.above}>
+          {content}
+        </Glass>
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.solid, !above && { paddingBottom: insets.bottom }]} onLayout={above ? undefined : coverBottom(0)}>
+      {content}
+    </View>
+  );
+}
+
+/** The panel's title, its detail in muted (`mono` for a measured value), what the panel adds on the right, and the white
+ * round check that closes it. */
+export function PanelHead({
+  title,
+  detail,
+  mono,
+  right,
+  done = true,
+  onClose,
+}: {
+  title: string;
+  detail?: string;
+  mono?: boolean;
+  right?: ReactNode;
+  done?: boolean;
+  onClose?: () => void;
+}) {
+  return (
+    <View style={styles.head}>
+      <Text style={styles.title}>{title}</Text>
+      <Text numberOfLines={1} style={[styles.detail, mono && styles.detailMono, !done && !right && styles.detailEnd]}>
+        {detail}
+      </Text>
+      {right}
+      {done && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Done"
+          hitSlop={7}
+          onPress={onClose ?? (() => openPanel(null))}
+          style={styles.check}>
+          <Check size={17} color="#000" strokeWidth={3} />
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+/** Segments that share the width on a white 5 % track 32 tall, the chosen one white 15 % with a lighter top edge. */
+export function PanelTabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+  label,
+  style,
+}: {
+  tabs: { id: T; label: string }[];
+  value: T;
+  onChange: (id: T) => void;
+  label: string;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return (
+    <View accessibilityRole="tablist" accessibilityLabel={label} style={[styles.tabs, style]}>
+      {tabs.map((tab) => {
+        const on = tab.id === value;
+        return (
+          <Pressable
+            key={tab.id}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            hitSlop={{ top: 4, bottom: 4 }}
+            onPress={() => onChange(tab.id)}
+            style={[styles.tab, on && styles.tabOn]}>
+            <Text style={[styles.tabLabel, on && styles.tabLabelOn]}>{tab.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** A choice in a row of chips, 36 tall and `raised`, tinted `accent` when chosen. */
+export function Chip({
+  label,
+  on,
+  disabled,
+  onPress,
+  onLayout,
+  style,
+}: {
+  label: string;
+  on: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  onLayout?: (e: LayoutChangeEvent) => void;
+  style?: StyleProp<ViewStyle>;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ selected: on, disabled }}
+      disabled={disabled}
+      hitSlop={{ top: 4, bottom: 4 }}
+      onPress={onPress}
+      onLayout={onLayout}
+      style={[styles.chip, on && styles.chipOn, disabled && styles.off, style]}>
+      <Text numberOfLines={1} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * A sideways row that runs out under the panel's edge, with `label` at its left and its items at the right when they
+ * fit. With `fade` the items fade into the panel at both edges. It starts scrolled to the child that calls `reveal`
+ * from its `onLayout`.
+ */
+export function SideRow({
+  label,
+  inset = EDGE,
+  fade,
+  children,
+}: {
+  label?: string;
+  inset?: number;
+  fade?: boolean;
+  children: (reveal: (e: LayoutChangeEvent) => void) => ReactNode;
+}) {
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const seen = useRef({ width: 0, end: 0, done: false });
+  const show = () => {
+    const { width, end, done } = seen.current;
+    if (done || !width || !end) return;
+    seen.current.done = true;
+    if (end > width - inset) scroll.current?.scrollTo({ x: end - width + inset * 2, animated: false });
+  };
+  const reveal = (e: LayoutChangeEvent) => {
+    seen.current.end = e.nativeEvent.layout.x + e.nativeEvent.layout.width;
+    show();
+  };
+  const row = (
+    <ScrollView
+      ref={scroll}
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      onLayout={(e) => {
+        seen.current.width = e.nativeEvent.layout.width;
+        show();
+      }}
+      style={label ? { flex: 1, marginRight: -inset } : { flexGrow: 0, marginHorizontal: -inset }}
+      contentContainerStyle={[styles.sideItems, label ? [styles.sideEnd, { paddingRight: inset + 2 }] : { paddingHorizontal: inset }]}>
+      {children(reveal)}
+    </ScrollView>
+  );
+  if (fade && !label) {
+    const solid = Math.round((ITEM_GAP / inset) * 100);
+    const edge = (to: 'left' | 'right') => (
+      <View
+        pointerEvents="none"
+        style={[
+          styles.sideFade,
+          { [to]: -inset, width: inset, backgroundImage: `linear-gradient(to ${to}, ${PANEL_FILL}00 0%, ${PANEL_FILL} ${solid}%)` },
+        ]}
+      />
+    );
+    return (
+      <View>
+        {row}
+        {edge('left')}
+        {edge('right')}
+      </View>
+    );
+  }
+  if (!label) return row;
+  return (
+    <View style={styles.sideRow}>
+      <Text style={styles.sideLabel}>{label}</Text>
+      {row}
+    </View>
+  );
+}
+
+/** Chips to choose one of `items` from, in a labelled row that shows the chosen one. */
+export function ChipRow<T>({
+  label,
+  items,
+  current,
+  disabled,
+  onPick,
+}: {
+  label: string;
+  items: readonly { id: T; label: string }[];
+  current: T | null;
+  disabled?: boolean;
+  onPick: (id: T) => void;
+}) {
+  return (
+    <SideRow label={label}>
+      {(reveal) =>
+        items.map((item) => (
+          <Chip
+            key={item.label}
+            label={item.label}
+            on={item.id === current}
+            disabled={disabled}
+            onPress={() => onPick(item.id)}
+            onLayout={item.id === current ? reveal : undefined}
+          />
+        ))
+      }
+    </SideRow>
+  );
+}
+
+/** Why the panel's controls are off, in one line. */
+export function LockNote({ reason }: { reason: string | null }) {
+  return reason ? <Text style={styles.lock}>{reason}</Text> : null;
+}
+
+let drags = 0;
+
+/**
+ * A labelled slider that shows each value as it moves (`onMove`) and keeps the last one when let go (`onDone`), with
+ * a key of its own per drag, so a drag is one edit.
+ */
+export function SliderRow({
+  label,
+  value,
+  min,
+  max,
+  disabled,
+  onMove,
+  onDone,
+  format = String,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  disabled?: boolean;
+  format?: (value: number) => string;
+  onMove?: (value: number) => void;
+  onDone: (value: number, key: string) => void;
+}) {
+  const [drag, setDrag] = useState<number | null>(null);
+  const key = useRef('');
+  const shown = drag ?? value;
+  const at = (share: number) => Math.round(min + share * (max - min));
+  return (
+    <View style={[styles.sliderRow, disabled && styles.off]}>
+      <Text style={styles.sliderLabel}>{label}</Text>
+      <View style={styles.slider}>
+        <Slider
+          label={label}
+          knob={22}
+          disabled={disabled}
+          value={(shown - min) / (max - min)}
+          onChange={(share) => {
+            if (drag === null) key.current = `slider:${label}:${++drags}`;
+            setDrag(at(share));
+            onMove?.(at(share));
+          }}
+          onDone={(share) => {
+            setDrag(null);
+            onDone(at(share), key.current);
+          }}
+        />
+      </View>
+      <Text style={styles.sliderValue}>{format(shown)}</Text>
+    </View>
+  );
+}
+
+/**
+ * Room under a panel for the keyboard: as tall as the part of the keyboard that would cover the panel, so the panel
+ * sits right on it.
+ */
+export function KeyboardRoom() {
+  const { height } = useWindowDimensions();
+  const ref = useRef<ComponentRef<typeof View>>(null);
+  const below = useRef(0);
+  const [room, setRoom] = useState(0);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardWillShow', (e) => {
+      ref.current?.measureInWindow((_x, y) => {
+        below.current = room === 0 ? height - y : below.current;
+        setRoom(Math.max(0, e.endCoordinates.height - below.current));
+      });
+    });
+    const hide = Keyboard.addListener('keyboardWillHide', () => setRoom(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [height, room]);
+  return <View ref={ref} style={{ height: room }} />;
+}
+
+const EDGE = 16;
+const ITEM_GAP = 8;
+const LABEL = 88;
+
+/** Dark enough that the timeline lanes under a panel do not show through it. */
+const PANEL_TINT = '#222226d9';
+const PANEL_SHADOW = '0px 10px 28px #000000a0';
+const PANEL_FILL = liquidGlass ? '#19191b' : color.panel;
+
+const styles = StyleSheet.create({
+  floating: { position: 'absolute', left: 12, right: 12 },
+  above: { width: '100%' },
+  solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
+  content: { paddingVertical: 12, paddingHorizontal: EDGE },
+  dockContent: { paddingTop: 12, paddingHorizontal: 14, paddingBottom: 14 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 30 },
+  title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
+  detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  detailMono: { fontFamily: font.mono },
+  detailEnd: { textAlign: 'right' },
+  check: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
+  tabs: { height: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
+  tab: { flex: 1, borderRadius: 7, borderTopWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
+  tabOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
+  tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  tabLabelOn: { color: color.fg, fontFamily: font.semibold },
+  chip: { height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: color.raised, justifyContent: 'center' },
+  chipOn: { backgroundColor: '#2997ff26' },
+  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  chipLabelOn: { color: color.accent },
+  sideRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 2 },
+  sideLabel: { minWidth: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  sideItems: { gap: ITEM_GAP, paddingVertical: 4, alignItems: 'center' },
+  sideEnd: { flexGrow: 1, justifyContent: 'flex-end' },
+  sideFade: { position: 'absolute', top: 0, bottom: 0 },
+  lock: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
+  off: { opacity: 0.4 },
+  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 28, paddingLeft: 2 },
+  sliderLabel: { width: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  slider: { flex: 1 },
+  sliderValue: { width: 40, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+});

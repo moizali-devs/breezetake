@@ -1,0 +1,281 @@
+@import "tailwindcss";
+
+/* The app's own tokens (src/index.css), plus the page's own darks: `site` behind everything and `bg`, a shade above it, for
+   the page's frames. `window` is the app's window behind its panes, as the editor mock draws it. */
+@theme {
+  --color-site: #08080a;
+  --color-bg: #0c0c0e;
+  --color-window: #060607;
+  --color-stage: #000000;
+  --color-card: #111113;
+  --color-panel: #18181b;
+  --color-well: #111113;
+  --color-raised: #2c2c30;
+  --color-fg: #f2f2f5;
+  --color-muted: #a1a1a9;
+  --color-subtle: #6e6e75;
+  --color-accent: #2997ff;
+  --color-accent-strong: #0071e3;
+  --color-ok: #30d158;
+  --color-warn: #ff9f0a;
+  --color-caption-yellow: #ffd60a;
+  /* Claude Code's brand orange, only on its logo. */
+  --color-claude: #d97757;
+  --color-clip-video: #245891;
+  --color-clip-image: #43468e;
+  --color-clip-audio: #17603c;
+  --color-clip-title: #865316;
+  --color-clip-captions: #4b3a80;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono-face), ui-monospace, monospace;
+  --font-anton: var(--font-anton-face), Impact, sans-serif;
+}
+
+@layer base {
+  html {
+    background: var(--color-site);
+    color: var(--color-fg);
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
+  }
+  body {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection {
+    background: rgb(41 151 255 / 0.35);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Tile and card surface used across the page. */
+  .surface {
+    background: var(--color-card);
+    border: 1px solid rgb(255 255 255 / 0.07);
+  }
+
+  /* Liquid glass: a frosted, slightly lensed layer with a lit top rim and a faint lower bounce. */
+  .glass {
+    position: relative;
+    isolation: isolate;
+    background:
+      linear-gradient(180deg, rgb(255 255 255 / 0.09), rgb(255 255 255 / 0.02) 40%, rgb(255 255 255 / 0.04)),
+      rgb(22 22 25 / 0.78);
+    backdrop-filter: blur(28px) saturate(1.6) brightness(0.8);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.22),
+      inset 0 -1px 0 rgb(255 255 255 / 0.06),
+      inset 0 0 0 1px rgb(255 255 255 / 0.08),
+      0 18px 50px rgb(0 0 0 / 0.55);
+  }
+  .glass::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(160deg, rgb(255 255 255 / 0.35), rgb(255 255 255 / 0) 35%, rgb(255 255 255 / 0) 70%, rgb(255 255 255 / 0.12));
+    /* Longhands only: the minifier drops `exclude` from the `mask` shorthand, and the gradient then covers the whole card. */
+    -webkit-mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+    mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+    -webkit-mask-clip: content-box, border-box;
+    mask-clip: content-box, border-box;
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: -1;
+  }
+  @media (prefers-contrast: more) {
+    .glass {
+      background: #232327;
+      backdrop-filter: none;
+    }
+  }
+
+  /* App capsule from DESIGN.md (`bar`). */
+  .capsule {
+    background: rgb(255 255 255 / 0.075);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  }
+
+  /* The app's materials (src/index.css), for the editor mock. */
+  .app-pane {
+    background: var(--color-panel);
+    border-radius: 12px;
+    outline: 1px solid rgb(255 255 255 / 0.07);
+    outline-offset: -1px;
+  }
+  .app-bar {
+    background: rgb(255 255 255 / 0.075);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 0 0 1px rgb(255 255 255 / 0.07),
+      0 4px 12px rgb(0 0 0 / 0.25);
+  }
+  .app-seg {
+    background: rgb(255 255 255 / 0.045);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.05);
+  }
+  .app-seg-on {
+    background: rgb(255 255 255 / 0.15);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      0 1px 3px rgb(0 0 0 / 0.4);
+  }
+  .app-prominent {
+    background: var(--color-accent-strong);
+    color: #fff;
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.2),
+      0 1px 3px rgb(0 0 0 / 0.45);
+  }
+  .app-dialog {
+    background: rgb(36 36 41);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      inset 0 0 0 1px rgb(255 255 255 / 0.1),
+      0 18px 50px rgb(0 0 0 / 0.55);
+  }
+  /* An outlined word as the engine draws it: the outline behind the fill, so the inside of a letter stays clean. */
+  .app-outline {
+    -webkit-text-stroke: var(--outline) #000;
+    paint-order: stroke fill;
+  }
+
+  .btn-light {
+    background: #f2f2f5;
+    color: #0c0c0e;
+    transition: background-color 120ms ease-out, transform 120ms ease-out;
+  }
+  .btn-light:hover {
+    background: #ffffff;
+  }
+  .btn-light:active {
+    transform: scale(0.98);
+  }
+
+  /* Fit (components/Fit.tsx): a composition at its design size, scaled down to the width it gets. */
+  .fit {
+    aspect-ratio: var(--fit-w) / var(--fit-h);
+  }
+  .fit-stage {
+    transform: scale(var(--fit, 1));
+  }
+  /* A phone frames the view in a 16:15 window instead: centred on it, enlarged up to --view-zoom, and never
+     past the composition's edges. --s is the scale. */
+  @media (width < 48rem) {
+    .fit[data-view] {
+      aspect-ratio: 16 / 15;
+    }
+    .fit[data-view] > .fit-stage {
+      --s: min(var(--fit-w) * var(--fit, 1) / var(--view-w), var(--view-zoom));
+      transform: translate(
+          clamp((var(--fit, 1) - var(--s)) * var(--fit-w) * 1px, (var(--fit, 1) * var(--fit-w) / 2 - var(--view-x) * var(--s)) * 1px, 0px),
+          clamp((var(--fit, 1) * var(--fit-w) * 15 / 16 - var(--fit-h) * var(--s)) * 1px, (var(--fit, 1) * var(--fit-w) * 15 / 32 - var(--view-y) * var(--s)) * 1px, 0px)
+        )
+        scale(var(--s));
+      transition: transform 450ms cubic-bezier(0.65, 0, 0.35, 1);
+    }
+  }
+  /* A small tablet in portrait would enlarge the editor half again; it shows more of it at close to its size. */
+  @media (37.5rem <= width < 48rem) {
+    .fit[data-view] > .fit-stage {
+      --view-zoom: 1.15;
+    }
+  }
+
+  .heading-xl {
+    text-wrap: balance;
+    font-size: clamp(2.75rem, 7.4vw, 6rem);
+    line-height: 1;
+    letter-spacing: -0.042em;
+    font-weight: 600;
+  }
+  .heading-lg {
+    text-wrap: balance;
+    font-size: clamp(2rem, 4.2vw, 3rem);
+    line-height: 1.08;
+    letter-spacing: -0.034em;
+    font-weight: 600;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Fills from --from to --to, so a bar can grow one step at a time. */
+@keyframes progress {
+  from {
+    transform: scaleX(var(--from, 0));
+  }
+  to {
+    transform: scaleX(var(--to, 1));
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The visitor's system, which GetNuzky.tsx names on <html> before the first paint: an element with `data-show` shows only
+   for the systems it lists, and without the script the page shows the "unknown" state. Outside the layers, so it beats
+   the display utilities on the same element. */
+html:not([data-os]) [data-show]:not([data-show~="unknown"]),
+html[data-os="unknown"] [data-show]:not([data-show~="unknown"]),
+html[data-os="mac"] [data-show]:not([data-show~="mac"]),
+html[data-os="intel"] [data-show]:not([data-show~="intel"]),
+html[data-os="windows"] [data-show]:not([data-show~="windows"]),
+html[data-os="linux"] [data-show]:not([data-show~="linux"]),
+html[data-os="arm"] [data-show]:not([data-show~="arm"]),
+html[data-os="phone"] [data-show]:not([data-show~="phone"]) {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

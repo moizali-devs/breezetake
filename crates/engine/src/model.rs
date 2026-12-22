@@ -1,0 +1,2251 @@
+//! Project file format. Everything the renderer needs to produce a frame lives here,
+//! so the same JSON renders identically in the app and in the CLI.
+//!
+//! Times are integer microseconds on the timeline (`*_us`).
+
+use serde::{Deserialize, Serialize};
+
+/// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
+/// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
+pub const PROJECT_VERSION: u32 = 5;
+pub const SAMPLE_RATE: u32 = 48_000;
+pub const CHANNELS: usize = 2;
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub version: u32,
+    pub name: String,
+    pub canvas: Canvas,
+    pub assets: Vec<Asset>,
+    /// Compositing order: index 0 is the bottom layer (the main track).
+    pub tracks: Vec<Track>,
+    /// Recognised words the user corrected. Transcripts belong to the media files and are
+    /// shared by every project, so the corrections live here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub word_corrections: Vec<WordCorrection>,
+    /// Covers and thumbnails of the video, at most one per format.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thumbnails: Vec<Thumbnail>,
+    /// Moments of a long video that could each be a reel of their own, in timeline order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reel_candidates: Vec<ReelCandidate>,
+    /// The video's chapters for YouTube, in the order they play (`chapters::place`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
+    /// The timeline of another editor the project was opened from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub imported: Option<Imported>,
+    /// What the creator reads while recording a voiceover, as they pasted or wrote it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub script: String,
+    /// Edits of main-track clips leave every other track where it is, instead of cutting and moving them with the
+    /// picture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlinked: bool,
+    /// What cuts made from the transcript took out, oldest first, so the transcript shows it struck through and it
+    /// can come back (`EditCmd::RestoreSpeechCuts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speech_cuts: Vec<SpeechCut>,
+    /// How another finished video is cut, which the AI follows in this project instead of the creator's style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub template: Option<ProjectTemplate>,
+}
+
+/// A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,
+/// measured as numbers, never its picture, sound or words.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTemplate {
+    /// The video's file name, without its folder.
+    pub name: String,
+    /// One line for each rule kept, as the app lists them.
+    #[serde(default)]
+    pub summaries: Vec<String>,
+    /// The rules as Markdown, with a Settings table whose rows stand in for tool arguments, as in EDIT.md.
+    pub text: String,
+}
+
+/// The longest template a project keeps, and the longest name of its video.
+pub const MAX_TEMPLATE_CHARS: usize = 20_000;
+pub const MAX_TEMPLATE_NAME_CHARS: usize = 255;
+pub const MAX_TEMPLATE_SUMMARIES: usize = 16;
+
+/// Why a transcript cut took its part out, so cuts of one kind can come back together.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum CutKind {
+    /// Silence between words, shortened.
+    Pause,
+    /// A sound such as "eee" that recognition did not write.
+    Hesitation,
+    /// Filler words such as "ehm" or "jakoby".
+    Filler,
+    /// An earlier attempt at a sentence said again.
+    Retake,
+    /// Words the user, or an agent, chose to delete.
+    Manual,
+}
+
+/// The moment of a media file that plays right next to a cut, which finds the cut again after later edits.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CutEdge {
+    pub asset_id: String,
+    pub source_us: i64,
+    /// The clip that played it beside the cut, which tells copies of one take apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub clip_id: Option<String>,
+}
+
+/// What a transcript cut took out of one track.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CutTrack {
+    /// The track as it was, holding what the cut took out of it as its clips, timed from the cut's start; each keeps
+    /// the id of the clip it was part of.
+    pub track: Track,
+    /// The track's place in the stack, for a track the cut left empty.
+    pub index: usize,
+    /// For each clip, the piece of the same clip the cut left right after it, which it joins again.
+    pub joins: Vec<Option<String>>,
+    /// How far before the cut's start its clips reach, from where their times count: a clip the cut took away whole,
+    /// such as a caption whose words were all cut, is kept whole, with the silence around its words.
+    #[serde(default, skip_serializing_if = "is_zero_us")]
+    pub lead_us: i64,
+}
+
+/// A part of the timeline a transcript cut took out (`EditCmd::CutSpeech`), kept until it is restored.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechCut {
+    pub id: String,
+    pub kind: CutKind,
+    /// How long it was on the timeline.
+    pub duration_us: i64,
+    /// What played right before it and right after it; either finds where it lies now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub before: Option<CutEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub after: Option<CutEdge>,
+    /// Every track it cut, also the ones it took nothing from, which open again when it comes back.
+    pub tracks: Vec<CutTrack>,
+    /// The tracks it left in place, such as music, which stay so when it comes back; tracks made since open as
+    /// tracks that follow the picture do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+}
+
+/// The most cuts a project keeps; past it, the oldest go.
+pub const MAX_SPEECH_CUTS: usize = 2000;
+
+/// The longest voiceover script, in characters: about an hour of speech.
+pub const MAX_SCRIPT_CHARS: usize = 60_000;
+
+/// A chapter of the video. It belongs to the word it opens with, as transcripts belong to their files, so it
+/// follows every cut and speed change; the first chapter starts at 0:00 whatever its word.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Chapter {
+    pub title: String,
+    /// The file the chapter's first word is said in.
+    pub asset_id: String,
+    /// Where that word starts in the file.
+    pub source_us: i64,
+}
+
+/// The longest chapter title, in characters, and the most chapters a project keeps.
+pub const MAX_CHAPTER_TITLE_CHARS: usize = 100;
+pub const MAX_CHAPTERS: usize = 100;
+
+/// A timeline cut in another editor, such as a CapCut draft, as it was opened into this project.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Imported {
+    /// Such as "CapCut".
+    pub editor: String,
+    /// The timeline's folder or file, as it was opened. Opening never changes it.
+    pub path: String,
+    /// When the timeline was last saved before it was opened, in milliseconds since 1970; 0 when it does not say.
+    #[serde(default)]
+    pub modified_ms: i64,
+    /// One line for each kind of thing in it that did not come over, in plain words.
+    pub left_out: Vec<String>,
+}
+
+/// The most lines an imported timeline keeps of what did not come over, and the longest of them.
+pub const MAX_LEFT_OUT: usize = 200;
+pub const MAX_LEFT_OUT_CHARS: usize = 300;
+
+/// A moment an agent proposed as a reel. It is the transcript's words `from` to `to`, inclusive, which played
+/// from `start_us` to `end_us` when it was proposed; a reel is made of it only while they still do.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReelCandidate {
+    pub id: String,
+    pub from: usize,
+    pub to: usize,
+    pub start_us: i64,
+    pub end_us: i64,
+    pub title: String,
+    /// The sentence the reel opens with.
+    pub hook: String,
+    /// Why it works on its own.
+    pub why: String,
+    /// How long the reel is once made: the words, the silence kept around them and pauses shortened as cuts do.
+    pub duration_us: i64,
+    /// 0 to 1, higher is better.
+    pub score: f32,
+    pub status: ReelStatus,
+    /// The reel's own project, once made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
+    /// The reel's cover; nothing makes it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<Thumbnail>,
+    /// The pause length `duration_us` was measured with, which trimming and making the reel keep. Candidates
+    /// proposed before it was kept were all measured with 300 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shorten_pauses_us: Option<i64>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ReelStatus {
+    Proposed,
+    Picked,
+    Rejected,
+    /// Its project exists at `project_path`.
+    Made,
+}
+
+/// The longest title, reason and hook of a reel candidate, in characters.
+pub const MAX_REEL_TITLE_CHARS: usize = 100;
+pub const MAX_REEL_WHY_CHARS: usize = 300;
+pub const MAX_REEL_HOOK_CHARS: usize = 1000;
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum ThumbnailFormat {
+    /// Reels, TikTok and Shorts cover, 1080 × 1920.
+    #[serde(rename = "cover_9x16")]
+    Cover9x16,
+    /// YouTube thumbnail, 1280 × 720.
+    #[serde(rename = "youtube_16x9")]
+    Youtube16x9,
+}
+
+impl ThumbnailFormat {
+    pub fn size(self) -> (u32, u32) {
+        match self {
+            ThumbnailFormat::Cover9x16 => (1080, 1920),
+            ThumbnailFormat::Youtube16x9 => (1280, 720),
+        }
+    }
+}
+
+/// A still made from one frame of the video: a background, the person cut out of the frame, an
+/// outline around them and text, some of it behind them. Sizes are in thumbnail pixels.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Thumbnail {
+    pub format: ThumbnailFormat,
+    /// The frame, as the video shows it at this timeline time without its text tracks.
+    pub time_us: i64,
+    /// An image of the project drawn instead of the frame, such as one an agent generated; `time_us` is
+    /// then unused. `frame` places it as it places the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Where the frame sits, as for clips: scale 1 fits the whole frame inside the thumbnail, x and y move its
+    /// centre by fractions of the thumbnail, crop cuts its edges without moving the rest.
+    #[serde(default)]
+    pub frame: Transform,
+    #[serde(default)]
+    pub background: ThumbnailBackground,
+    /// Bottom to top.
+    #[serde(default)]
+    pub texts: Vec<ThumbnailText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<ThumbnailOutline>,
+    /// Images of the project drawn over the cover, such as a logo, bottom to top: in front of the person and their
+    /// outline, behind the texts in front.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<ThumbnailOverlay>,
+}
+
+/// An image on a thumbnail, its transparency kept.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbnailOverlay {
+    pub asset_id: String,
+    /// As for the frame: scale 1 fits the whole image inside the thumbnail, x and y move its centre by fractions of
+    /// the thumbnail.
+    pub transform: Transform,
+}
+
+impl Thumbnail {
+    /// The person is cut out of the frame whenever something goes between them and the rest of the
+    /// picture: text behind them, an outline, or a background that is not the frame as it is.
+    pub fn needs_mask(&self) -> bool {
+        let b = &self.background;
+        self.texts.iter().any(|t| t.behind) || self.outline.is_some() || !b.picture || b.blur > 0.0 || b.dim > 0.0
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThumbnailBackground {
+    /// A copy of the frame behind the person: the frame as placed, enlarged about its centre until it covers
+    /// the thumbnail. False shows only `color`.
+    pub picture: bool,
+    /// Blur of that copy, 0 (sharp) to 1 (strongest).
+    pub blur: f32,
+    /// How much darker the background gets, 0 (unchanged) to 1 (black).
+    pub dim: f32,
+    /// `#rrggbb` under everything.
+    pub color: String,
+}
+
+impl Default for ThumbnailBackground {
+    fn default() -> Self {
+        Self { picture: true, blur: 0.0, dim: 0.0, color: "#000000".into() }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbnailText {
+    pub text: String,
+    /// Font size and outline in thumbnail pixels; lines wrap at 90% of the thumbnail width by default.
+    pub style: TextStyle,
+    #[serde(default)]
+    pub transform: Transform,
+    /// Drawn behind the person, so their head can cover part of it.
+    #[serde(default)]
+    pub behind: bool,
+}
+
+/// A solid line around the person, like a sticker's edge.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbnailOutline {
+    /// `#rrggbb` or `#rrggbbaa`
+    pub color: String,
+    /// Thumbnail pixels, up to 100.
+    pub width: f32,
+}
+
+/// Longest corrected word, in characters.
+pub const MAX_CORRECTION_CHARS: usize = 100;
+
+/// A word as the user corrected it. It applies only while the file's transcript has a word that
+/// starts at `source_start_us` with the `original` text: recognised again differently, the
+/// correction does nothing, and it never moves to another word.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WordCorrection {
+    pub asset_id: String,
+    /// Where the word starts in its media file.
+    pub source_start_us: i64,
+    /// The word as recognised.
+    pub original: String,
+    pub text: String,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// `#rrggbb`
+    pub background: String,
+    /// 0 keeps the solid background. Above 0 a blurred, canvas-filling copy of the
+    /// main-track frame shows behind it (CapCut "Canvas: Blur"); 1 is the strongest blur.
+    #[serde(default)]
+    pub background_blur: f32,
+    /// Someone chose this resolution and frame rate as the video's quality, so the export dialog starts from them
+    /// instead of the resolution and preset of the last export. Set by `SetCanvas` with a frame rate. Left out while
+    /// false, so a project that never chose one saves as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quality_chosen: bool,
+}
+
+/// Taller than this is a vertical video, shown in Reels and TikTok under their interface.
+const VERTICAL_MIN_RATIO: f32 = 1.7;
+
+/// Where Instagram Reels and TikTok draw nothing over a vertical video, in canvas pixels: clear of
+/// the top bar, the like and comment rail on the right and the caption and buttons at the bottom.
+/// Conservative values that suit both apps, from 250 / 180 / 500 / 60 px of 1080×1920.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct SafeArea {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl SafeArea {
+    /// The widest text centred on the canvas that stays inside.
+    pub fn centered_width(&self, canvas_width: f32) -> f32 {
+        let center = canvas_width / 2.0;
+        2.0 * (center - self.left).min(self.right - center)
+    }
+}
+
+/// The shorter side of the canvas that text, outline and border sizes in presets are made for.
+pub const REFERENCE_SIDE: u32 = 1080;
+pub const MAX_CANVAS_SIDE: u32 = 7680;
+/// The highest canvas frame rate a project may have.
+pub const MAX_FPS: u32 = 240;
+
+impl Canvas {
+    /// Canvas pixels per pixel of a preset: 1 on 1080p, 2 on 4K.
+    pub fn unit(&self) -> f32 {
+        unit_of(self.width, self.height)
+    }
+
+    /// The app interface's free area on vertical videos; other formats have nothing over them.
+    pub fn safe_area(&self) -> Option<SafeArea> {
+        let (w, h) = (self.width as f32, self.height as f32);
+        (h >= w * VERTICAL_MIN_RATIO).then(|| SafeArea {
+            left: w * 60.0 / 1080.0,
+            top: h * 250.0 / 1920.0,
+            right: w - w * 180.0 / 1080.0,
+            bottom: h - h * 500.0 / 1920.0,
+        })
+    }
+
+    /// Where a title belongs: the safe area on vertical videos, else 5% in from every edge.
+    pub fn title_safe(&self) -> SafeArea {
+        let (w, h) = (self.width as f32, self.height as f32);
+        self.safe_area().unwrap_or(SafeArea { left: w * 0.05, top: h * 0.05, right: w * 0.95, bottom: h * 0.95 })
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AssetKind {
+    Video,
+    Audio,
+    Image,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Asset {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub kind: AssetKind,
+    /// 0 for still images.
+    pub duration_us: i64,
+    /// Display size, after applying rotation metadata.
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub has_audio: bool,
+    /// Clockwise rotation from container metadata (0, 90, 180, 270).
+    #[serde(default)]
+    pub rotation: u32,
+    /// Mirrored left to right after the rotation, as front-camera photos can ask in EXIF.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
+    /// Where a sound from the sound library came from, so the video can credit it. None for the
+    /// user's own files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<Credit>,
+    /// The part of the file the user chose, as from a YouTube video. A new clip takes only this part;
+    /// the footage around it stays hidden until a clip's edge is dragged out over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
+}
+
+/// A span of a media file, in microseconds from its start.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Part {
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+/// The licences the sound library offers: both allow monetized videos.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum License {
+    /// Public domain dedication; no credit needed.
+    #[serde(rename = "cc0")]
+    Cc0,
+    /// Creative Commons Attribution: the video must credit the author.
+    #[serde(rename = "by")]
+    CcBy,
+}
+
+/// A sound from the library: its source, author and licence.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Credit {
+    /// "nuzky" for the sounds built into Nuzky, "openverse" or "freesound".
+    pub source: String,
+    /// The sound's id at its source.
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub license: License,
+    /// Such as "4.0" or "1.0".
+    pub license_version: String,
+    /// The licence's page at Creative Commons.
+    pub license_url: String,
+    /// The sound's page at its source; empty for built-in sounds.
+    #[serde(default)]
+    pub url: String,
+}
+
+impl Credit {
+    /// "CC BY 4.0".
+    pub fn license_name(&self) -> String {
+        match self.license {
+            License::Cc0 => format!("CC0 {}", self.license_version),
+            License::CcBy => format!("CC BY {}", self.license_version),
+        }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackKind {
+    Video,
+    Audio,
+    Text,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: String,
+    pub kind: TrackKind,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    /// Ripple cuts leave this track alone, so music keeps playing across them. On for tracks
+    /// made for audio files, off for everything else, including sound detached from a video.
+    #[serde(default)]
+    pub keep_in_place: bool,
+    pub clips: Vec<Clip>,
+    /// A captions track holding the speech captions translated into this language, an ISO 639-1 code such as
+    /// "en". Its captions have no spoken words, so nothing made from the transcript writes into it. `None` on the
+    /// captions of the speech and on every other track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub translation: Option<String>,
+}
+
+/// Generated captions live on text tracks with this name; other text tracks hold titles.
+pub const CAPTIONS_TRACK: &str = "Captions";
+
+/// The languages captions can be translated into, the ones speech is recognised in (`SPEECH_LANGUAGES` in
+/// `src/lib/speech.ts`).
+pub const CAPTION_LANGUAGES: [(&str, &str); 9] = [
+    ("cs", "Czech"),
+    ("sk", "Slovak"),
+    ("en", "English"),
+    ("de", "German"),
+    ("pl", "Polish"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("it", "Italian"),
+    ("uk", "Ukrainian"),
+];
+
+/// "English" for "en", or `None` for a language captions are not translated into.
+pub fn language_name(code: &str) -> Option<&'static str> {
+    CAPTION_LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, name)| *name)
+}
+
+impl Track {
+    /// Captions of the speech or a translation of them.
+    pub fn is_captions(&self) -> bool {
+        self.kind == TrackKind::Text && self.name == CAPTIONS_TRACK
+    }
+
+    /// Captions made from the transcript, which recognition, word corrections and making captions again write.
+    pub fn is_speech_captions(&self) -> bool {
+        self.is_captions() && self.translation.is_none()
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    pub id: String,
+    pub start_us: i64,
+    pub duration_us: i64,
+    pub content: ClipContent,
+    /// Entry animation over the first `duration_us` of the clip.
+    #[serde(default)]
+    pub anim_in: Option<Animation>,
+    /// Exit animation over the last `duration_us` of the clip.
+    #[serde(default)]
+    pub anim_out: Option<Animation>,
+    /// A movement that repeats for as long as the clip shows, under its entry and exit animations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub anim_loop: Option<LoopAnimation>,
+    /// Transform keyframes, `t_us` relative to the clip start. When present they replace
+    /// the content transform and are interpolated along each keyframe's `ease`; outside the
+    /// range the nearest keyframe holds.
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe>,
+    /// Main track only: transition from the previous clip, centred on the cut.
+    #[serde(default)]
+    pub transition_in: Option<Transition>,
+    /// Looks from plugins drawn over a video or image clip's picture, in order, at most `MAX_CLIP_EFFECTS`. The
+    /// project only names them: the shader is the plugin's, so a clip whose plugin is missing draws without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+    /// A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layer: bool,
+}
+
+pub const MAX_CLIP_EFFECTS: usize = 4;
+
+/// A plugin's effect on a clip.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Effect {
+    /// The plugin's id, its folder in Nuzky's plugins.
+    pub plugin: String,
+    /// The effect's id in the plugin's manifest.
+    pub effect: String,
+    /// Its name when it was put on the clip, to say what is missing on a computer without the plugin.
+    pub name: String,
+    /// The plugin's version when it was put on the clip.
+    #[serde(default)]
+    pub version: String,
+    /// Values by param id. The installed manifest bounds them when drawing; one left out takes its default.
+    #[serde(default)]
+    pub params: std::collections::BTreeMap<String, EffectValue>,
+}
+
+/// A number, a toggle, or a colour written #RRGGBB.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum EffectValue {
+    Toggle(bool),
+    Number(f64),
+    Color(String),
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AnimationKind {
+    Fade,
+    ZoomIn,
+    ZoomOut,
+    SlideUp,
+    SlideDown,
+    SlideLeft,
+    SlideRight,
+    Pop,
+    /// Text only; media clips treat it as Fade.
+    Typewriter,
+    /// Out of a blur, and back into one.
+    Blur,
+    /// Half a turn while it grows from nothing.
+    Spin,
+    /// Hangs from the middle of its top edge and swings to rest.
+    Swing,
+    /// Falls from above and bounces.
+    Bounce,
+    /// Turns over like a card, about its upright middle.
+    Flip,
+    /// Uncovered from the left edge to the right, and covered the same way.
+    Wipe,
+    /// Comes up from behind its own bottom edge, and leaves behind its top one.
+    Rise,
+}
+
+impl AnimationKind {
+    pub const ALL: [AnimationKind; 16] = [
+        AnimationKind::Fade,
+        AnimationKind::ZoomIn,
+        AnimationKind::ZoomOut,
+        AnimationKind::SlideUp,
+        AnimationKind::SlideDown,
+        AnimationKind::SlideLeft,
+        AnimationKind::SlideRight,
+        AnimationKind::Pop,
+        AnimationKind::Typewriter,
+        AnimationKind::Blur,
+        AnimationKind::Spin,
+        AnimationKind::Swing,
+        AnimationKind::Bounce,
+        AnimationKind::Flip,
+        AnimationKind::Wipe,
+        AnimationKind::Rise,
+    ];
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Animation {
+    pub kind: AnimationKind,
+    pub duration_us: i64,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LoopKind {
+    /// Grows a little and shrinks back.
+    Pulse,
+    /// Hops up and lands.
+    Bounce,
+    /// Drifts up and down.
+    Float,
+    /// Rocks from side to side about its middle.
+    Sway,
+    /// Trembles.
+    Shake,
+    /// Turns clockwise all the way round.
+    Spin,
+    /// Goes off and comes back on.
+    Blink,
+    /// Squashes and stretches.
+    Jelly,
+}
+
+impl LoopKind {
+    pub const ALL: [LoopKind; 8] = [
+        LoopKind::Pulse,
+        LoopKind::Bounce,
+        LoopKind::Float,
+        LoopKind::Sway,
+        LoopKind::Shake,
+        LoopKind::Spin,
+        LoopKind::Blink,
+        LoopKind::Jelly,
+    ];
+}
+
+/// The shortest and longest round of a loop.
+pub const LOOP_ROUND_US: std::ops::RangeInclusive<i64> = 200_000..=10_000_000;
+
+/// A movement repeated through the whole clip. A video or picture that fills the frame is enlarged just enough that a
+/// loop never shows what is behind its edges, apart from `spin`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopAnimation {
+    pub kind: LoopKind,
+    /// How long one round takes, 200000 to 10000000.
+    pub duration_us: i64,
+    /// How far into a round the clip starts. Nuzky sets it on the second half of a split clip, so the movement goes on.
+    #[serde(default, skip_serializing_if = "is_zero_us")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<i64>"))]
+    pub offset_us: i64,
+}
+
+impl LoopAnimation {
+    /// The same movement for a piece of the clip that starts `by_us` later.
+    pub fn later(self, by_us: i64) -> Self {
+        Self { offset_us: (self.offset_us + by_us).rem_euclid(self.duration_us.max(1)), ..self }
+    }
+
+    /// Within what the renderer draws and a project may hold.
+    pub fn bounded(self) -> Self {
+        let duration_us = self.duration_us.clamp(*LOOP_ROUND_US.start(), *LOOP_ROUND_US.end());
+        Self { duration_us, offset_us: self.offset_us.rem_euclid(duration_us), ..self }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyframe {
+    pub t_us: i64,
+    pub transform: Transform,
+    /// How the values move on to the next keyframe.
+    #[serde(default)]
+    pub ease: Ease,
+}
+
+/// One point of a speed ramp.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedPoint {
+    /// Where along the clip, as a share of its length from 0 (its start) to 1 (its end).
+    pub at: f32,
+    /// The speed there, 0.1 to 10.
+    pub speed: f32,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Ease {
+    /// At an even pace.
+    #[default]
+    Linear,
+    /// Starts and ends gently, like a camera move (smoothstep).
+    Smooth,
+    /// Starts slowly and speeds up (cubic).
+    EaseIn,
+    /// Starts fast and slows down to the next keyframe (cubic).
+    EaseOut,
+}
+
+impl Ease {
+    /// The share of the way to the next keyframe at `p` of the time between them, both 0..=1.
+    pub fn at(self, p: f32) -> f32 {
+        match self {
+            Ease::Linear => p,
+            Ease::Smooth => p * p * (3.0 - 2.0 * p),
+            Ease::EaseIn => p * p * p,
+            Ease::EaseOut => 1.0 - (1.0 - p).powi(3),
+        }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TransitionKind {
+    Dissolve,
+    FadeBlack,
+    FadeWhite,
+    SlideLeft,
+    SlideUp,
+    ZoomIn,
+    WipeLeft,
+    Blur,
+    SlideRight,
+    SlideDown,
+    WipeRight,
+    WipeUp,
+    WipeDown,
+    ZoomOut,
+    Spin,
+    /// The incoming clip opens in a circle from the middle.
+    Circle,
+    /// The incoming clip opens from a line down the middle out to both sides.
+    Split,
+    /// The outgoing clip zooms in and blurs, and the incoming one zooms back out of the blur.
+    CrossZoom,
+    WhipLeft,
+    WhipRight,
+    /// Bands of the picture jump and split into colours around a hard cut.
+    Glitch,
+    WhipUp,
+    WhipDown,
+    /// The picture breaks into blocks that grow until the cut and shrink after it.
+    Mosaic,
+    /// Warm light floods the outgoing clip as on burnt film and clears over the incoming one.
+    FilmBurn,
+}
+
+impl TransitionKind {
+    pub const ALL: [TransitionKind; 25] = [
+        TransitionKind::Dissolve,
+        TransitionKind::FadeBlack,
+        TransitionKind::FadeWhite,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideUp,
+        TransitionKind::ZoomIn,
+        TransitionKind::WipeLeft,
+        TransitionKind::Blur,
+        TransitionKind::SlideRight,
+        TransitionKind::SlideDown,
+        TransitionKind::WipeRight,
+        TransitionKind::WipeUp,
+        TransitionKind::WipeDown,
+        TransitionKind::ZoomOut,
+        TransitionKind::Spin,
+        TransitionKind::Circle,
+        TransitionKind::Split,
+        TransitionKind::CrossZoom,
+        TransitionKind::WhipLeft,
+        TransitionKind::WhipRight,
+        TransitionKind::Glitch,
+        TransitionKind::WhipUp,
+        TransitionKind::WhipDown,
+        TransitionKind::Mosaic,
+        TransitionKind::FilmBurn,
+    ];
+}
+
+/// Plays across [cut - d/2, cut + d/2]. The outgoing clip continues past its out point
+/// (holding its last frame when the source ends) and the incoming clip starts early
+/// (holding its first frame), so the timeline length does not change. Audio crossfades.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Transition {
+    pub kind: TransitionKind,
+    pub duration_us: i64,
+}
+
+/// Colour adjustments, all 0 by default (no change). Ranges are -1..=1 except fade and vignette 0..=1.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Adjust {
+    /// Linear-light exposure, -2 to +2 stops.
+    pub exposure: f32,
+    /// Negative shifts green, positive shifts magenta.
+    pub tint: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub fade: f32,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// Negative cools (blue), positive warms (orange).
+    pub temperature: f32,
+    pub vignette: f32,
+}
+
+impl Clip {
+    pub fn new(id: String, start_us: i64, duration_us: i64, content: ClipContent) -> Self {
+        Self {
+            id,
+            start_us,
+            duration_us,
+            content,
+            anim_in: None,
+            anim_out: None,
+            anim_loop: None,
+            keyframes: Vec::new(),
+            transition_in: None,
+            effects: Vec::new(),
+            layer: false,
+        }
+    }
+
+    pub fn end_us(&self) -> i64 {
+        self.start_us + self.duration_us
+    }
+
+    pub fn contains(&self, t_us: i64) -> bool {
+        t_us >= self.start_us && t_us < self.end_us()
+    }
+
+    /// A freeze frame: a video clip at speed 0, showing the frame at `source_in_us` for its whole length, silent.
+    pub fn is_freeze(&self) -> bool {
+        matches!(self.content, ClipContent::Media { speed, .. } if speed == 0.0)
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ClipContent {
+    #[serde(rename_all = "camelCase")]
+    Media {
+        asset_id: String,
+        source_in_us: i64,
+        #[serde(default = "one")]
+        volume: f32,
+        #[serde(default)]
+        transform: Transform,
+        /// Playback speed; the clip covers `duration_us * speed` of source. Sound follows it. 0 is a freeze
+        /// frame (`Clip::is_freeze`), always at volume 0. With a `ramp` it is the ramp's average speed.
+        #[serde(default = "one")]
+        speed: f32,
+        /// Sound at another speed keeps its pitch; off, it gets higher when faster and lower
+        /// when slower. Projects from before it have it off, so they sound as they did. Only a steady speed
+        /// forwards keeps it: on a ramp or played backwards the pitch follows the speed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_pitch: bool,
+        /// Plays the clip's part of its file from its end to its start, sound included (`crate::retime`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reverse: bool,
+        /// A speed ramp: the speed moves evenly from point to point along the clip and holds before the first
+        /// and after the last. Its average is `speed`, so the clip still covers `duration_us * speed` of source.
+        /// Empty plays at `speed` throughout (`crate::retime`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ramp: Vec<SpeedPoint>,
+        #[serde(default)]
+        adjust: Adjust,
+        /// Audio fades at the clip edges.
+        #[serde(default)]
+        fade_in_us: i64,
+        #[serde(default)]
+        fade_out_us: i64,
+        /// Clean voice: a high-pass against rumble and hum, gentle noise reduction and a de-esser,
+        /// for speech recorded on a phone. Only clips with sound. Playback uses the original sound
+        /// until the cleaned sound is prepared; export always has the cleaned sound.
+        #[serde(default)]
+        clean_voice: bool,
+        /// Reduce echo: how much of the room's reverb comes out of the sound, 0 to 1; 0 turns it off.
+        /// The sound without reverb is made once per file in the background, as for Clean voice, and
+        /// played mixed with the original by this share.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        dereverb: f32,
+        /// Match loudness: the clip plays at -16 LUFS (`level::MATCH_LUFS`), measured over its whole file as the
+        /// clip's other voice settings make it sound, so every take of a video is as loud. Volume
+        /// still applies on top.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        normalize: bool,
+        /// Even out volume: how far the quiet and loud passages of the file come together, 0 to 1; 0
+        /// turns it off.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        leveler: f32,
+        /// Rounded corners, a border and a shadow around the picture, as for a picture in picture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<Shape>,
+        /// Ducking, for music under speech: how many dB the clip goes down while someone speaks in
+        /// a video's own sound or a voice-over, coming back in the pauses. 0 turns it off.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        duck_db: f32,
+        /// Mono: the clip plays one sound in both ears, made from both sides of its file or only from
+        /// one, for a microphone recorded on one side.
+        #[serde(default, skip_serializing_if = "Mono::is_off")]
+        mono: Mono,
+        /// Blur or replace what is behind the person (video and image clips).
+        #[serde(default, skip_serializing_if = "Background::is_none")]
+        background: Background,
+        /// Eye contact, experimental (video clips): a speaker reading a column of text centred just below the lens
+        /// looks into it (`crate::eyes`); the eyes slide sideways towards where they look most of the take. They are
+        /// measured once per file in the background.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        eye_contact: bool,
+        /// The log profile the camera recorded the clip in (video and image clips), turned into normal colour
+        /// before the LUT and the adjustments.
+        #[serde(default, skip_serializing_if = "LogProfile::is_none")]
+        log: LogProfile,
+        /// A LUT from Nuzky's LUT library over the clip's colour (video and image clips), after `log` and before
+        /// the adjustments.
+        #[serde(default, skip_serializing_if = "Lut::is_none")]
+        lut: Lut,
+    },
+    #[serde(rename_all = "camelCase")]
+    Text {
+        text: String,
+        style: TextStyle,
+        #[serde(default)]
+        transform: Transform,
+        /// The spoken words of a generated caption, in order, so `style.highlight` can mark the one
+        /// being said. They count only while `text` is exactly their texts joined by single spaces;
+        /// after a manual edit of the text nothing is highlighted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        words: Vec<CaptionWord>,
+    },
+    /// An adjustment layer: while it lasts, the clip's effects, its LUT and its adjustments apply, in that order as on a
+    /// video clip, to the whole picture drawn below it. Only on a video track above the main track; it has no picture or sound.
+    #[serde(rename_all = "camelCase")]
+    Adjustment {
+        #[serde(default)]
+        adjust: Adjust,
+        #[serde(default, skip_serializing_if = "Lut::is_none")]
+        lut: Lut,
+    },
+    /// A shape the renderer draws at the output's own resolution, so its edge is sharp at any size and its outline
+    /// stays as wide as set however the shape is scaled. Only on a video track above the main track.
+    #[serde(rename_all = "camelCase")]
+    Shape {
+        kind: ShapeKind,
+        style: ShapeStyle,
+        #[serde(default)]
+        transform: Transform,
+    },
+    /// A motion graphic an agent wrote as a scene (`crate::graphics`, the guide's motion-graphics topic), drawn by the renderer
+    /// at the output's resolution. The clip shows the scene from `offset_us` for its length; the scene is `scene_us`
+    /// long, so its entrance plays at its start and its exit before its end. Only on a video track above the main
+    /// track. A scene this Nuzky cannot draw is kept as it was saved and draws nothing.
+    #[serde(rename_all = "camelCase")]
+    Graphic {
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        scene: serde_json::Value,
+        /// The user's values of the scene's inputs, by input name.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        values: std::collections::BTreeMap<String, GraphicValue>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<Cue>,
+        scene_us: i64,
+        #[serde(default, skip_serializing_if = "is_zero_us")]
+        offset_us: i64,
+        #[serde(default)]
+        transform: Transform,
+    },
+}
+
+/// The value of a graphic's input: a text or a number.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum GraphicValue {
+    Number(f64),
+    Text(String),
+}
+
+/// A named moment of a graphic's scene tied to a spoken word: the moment `source_us` of the media file `asset_id`. The
+/// renderer finds where that moment plays on the timeline nearest the graphic, so the cue follows cuts, speed changes
+/// and a moved voice-over. While it plays nowhere, or without a file, the cue keeps `at_us`, its time in the scene.
+/// An edit may give `time_us` instead, a time on the timeline such as a word's `start_us` from get_transcript: the cue
+/// takes the moment of the speech heard there.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Cue {
+    pub name: String,
+    #[serde(default)]
+    pub asset_id: String,
+    #[serde(default)]
+    pub source_us: i64,
+    #[serde(default)]
+    pub at_us: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub time_us: Option<i64>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum ShapeKind {
+    Rectangle,
+    /// A rectangle whose corners `style.radius` rounds.
+    RoundedRectangle,
+    /// An ellipse filling `width` × `height`; a circle when they are equal.
+    Ellipse,
+    /// A line `width` long, left to right before the rotation, ending in a head that grows with its thickness.
+    Arrow,
+    /// A line `width` long with round ends, left to right before the rotation.
+    Line,
+}
+
+impl ShapeKind {
+    /// A line or an arrow, which is drawn in `stroke_color` only and has no height of its own.
+    pub fn is_line(self) -> bool {
+        matches!(self, ShapeKind::Arrow | ShapeKind::Line)
+    }
+
+    /// "Rounded rectangle".
+    pub fn name(self) -> &'static str {
+        match self {
+            ShapeKind::Rectangle => "Rectangle",
+            ShapeKind::RoundedRectangle => "Rounded rectangle",
+            ShapeKind::Ellipse => "Ellipse",
+            ShapeKind::Arrow => "Arrow",
+            ShapeKind::Line => "Line",
+        }
+    }
+}
+
+/// How a shape looks. Sizes are canvas pixels: `width` and `height` before the transform's scale, `stroke_width`
+/// after it, so a shape scaled up keeps its outline. Multiply a 1080-short-side value by min(width, height)/1080.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeStyle {
+    pub width: f32,
+    /// Rectangles and ellipses; a line or an arrow is as high as its thickness and head.
+    #[serde(default)]
+    pub height: f32,
+    /// `#rrggbb` or `#rrggbbaa` inside a rectangle or an ellipse; `None` leaves it see-through.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub fill: Option<String>,
+    /// `#rrggbb` or `#rrggbbaa` of the outline, or of the whole line or arrow.
+    pub stroke_color: String,
+    /// The outline inside a rectangle's or an ellipse's edge, 0 for none, or a line's thickness.
+    pub stroke_width: f32,
+    /// A rounded rectangle's corner radius as a share of half its shorter side, 0 to 1; 1 rounds the shorter sides
+    /// fully.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f32,
+}
+
+/// The largest side of a shape, in the canvas's shorter sides, which a new resolution scales shapes by, and its widest
+/// outline in pixels of a 1080p picture.
+pub const MAX_SHAPE_SIDE: f32 = 4.0;
+pub const MAX_SHAPE_STROKE: f32 = 100.0;
+
+impl ShapeStyle {
+    /// How a new shape of `kind` looks on `canvas`: red, outlined 12 px of a 1080p picture, without a fill.
+    pub fn new(kind: ShapeKind, canvas: &Canvas) -> Self {
+        let unit = canvas.unit();
+        let (width, height) = match kind {
+            ShapeKind::Rectangle | ShapeKind::RoundedRectangle => (540.0, 360.0),
+            ShapeKind::Ellipse => (480.0, 360.0),
+            ShapeKind::Arrow | ShapeKind::Line => (480.0, 0.0),
+        };
+        Self {
+            width: width * unit,
+            height: height * unit,
+            fill: None,
+            stroke_color: SHAPE_COLOR.into(),
+            stroke_width: 12.0 * unit,
+            radius: if kind == ShapeKind::RoundedRectangle { 0.3 } else { 0.0 },
+        }
+    }
+
+    /// Values a project file may hold that no edit makes, as from a file that skipped validation, brought within
+    /// what the renderer draws.
+    pub fn bounded(&self, kind: ShapeKind, canvas: &Canvas) -> Self {
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        let side = MAX_SHAPE_SIDE * canvas.width.min(canvas.height).max(1) as f32;
+        let height = if kind.is_line() { 0.0 } else { finite(self.height, 1.0).clamp(1.0, side) };
+        let thinnest = if kind.is_line() { 1.0 } else { 0.0 };
+        Self {
+            width: finite(self.width, 1.0).clamp(1.0, side),
+            height,
+            fill: self.fill.clone().filter(|_| !kind.is_line()),
+            stroke_color: self.stroke_color.clone(),
+            stroke_width: finite(self.stroke_width, 0.0).clamp(thinnest, MAX_SHAPE_STROKE * canvas.unit().max(1.0)),
+            radius: if kind == ShapeKind::RoundedRectangle { finite(self.radius, 0.0).clamp(0.0, 1.0) } else { 0.0 },
+        }
+    }
+
+    /// The length of an arrow's head and half its width, in the pixels its `length` and `stroke` are in.
+    pub fn arrow_head(length: f32, stroke: f32) -> (f32, f32) {
+        let head = (ARROW_HEAD * stroke).min(length * 0.5);
+        (head, head * ARROW_HEAD_SPREAD)
+    }
+
+    /// The size the shape takes on the canvas before the transform's scale `scale`: a line or an arrow keeps its
+    /// thickness and head whatever the scale.
+    pub fn size(&self, kind: ShapeKind, scale: f32) -> (f32, f32) {
+        if !kind.is_line() {
+            return (self.width, self.height);
+        }
+        let mut extent = self.stroke_width;
+        if kind == ShapeKind::Arrow {
+            extent = extent.max(2.0 * Self::arrow_head(self.width * scale, self.stroke_width).1);
+        }
+        (self.width, extent / scale.max(1e-6))
+    }
+
+    /// Multiplies the sizes in canvas pixels by `k`, for a canvas `k` times bigger.
+    pub fn scale_pixels(&mut self, k: f32) {
+        self.width *= k;
+        self.height *= k;
+        self.stroke_width *= k;
+    }
+}
+
+/// The colour of a new shape, the dark-mode system red the stickers use.
+pub const SHAPE_COLOR: &str = "#ff453a";
+/// How long an arrow's head is, in its line's thicknesses, and how far each side reaches from the line, as a share
+/// of that length.
+const ARROW_HEAD: f32 = 4.0;
+const ARROW_HEAD_SPREAD: f32 = 0.6;
+
+/// Which sound a clip plays in both ears.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum Mono {
+    /// Stereo, as recorded.
+    #[default]
+    Off,
+    /// Both sides mixed into one.
+    Both,
+    /// Only the left side.
+    Left,
+    /// Only the right side.
+    Right,
+}
+
+impl Mono {
+    pub fn is_off(&self) -> bool {
+        *self == Mono::Off
+    }
+}
+
+/// One spoken word of a caption. Times are relative to the clip start, like keyframes, so moving
+/// the clip keeps them; a trim may leave some outside the clip, where they never show.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionWord {
+    pub text: String,
+    pub start_us: i64,
+    pub end_us: i64,
+    /// A key word of the speech, a number or a word said with emphasis, found when the caption was made.
+    /// `style.keywords` with `KeywordPick::Emphasis` colours it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key: bool,
+    /// Chosen by hand: `true` colours the word as a key word and `false` leaves it plain, whatever
+    /// `style.keywords` picks, and also without a pick or without `keywords`; `None` follows the pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub marked: Option<bool>,
+}
+
+/// Fill of key words marked by hand in a caption whose style has no `keywords`; `KEYWORD_COLOR` in
+/// `src/lib/presets.ts` is the same.
+pub const KEYWORD_COLOR: &str = "#ffd400";
+
+/// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces.
+pub(crate) fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut at = 0;
+    let mut ranges = Vec::with_capacity(words.len());
+    for (i, word) in words.iter().enumerate() {
+        if i > 0 {
+            at += text.get(at..)?.strip_prefix(' ').map(|_| 1)?;
+        }
+        let end = at + word.text.len();
+        if text.get(at..end)? != word.text {
+            return None;
+        }
+        ranges.push(at..end);
+        at = end;
+    }
+    (at == text.len()).then_some(ranges)
+}
+
+/// Byte range in `text` of the word spoken at `t_us` (clip time), or `None` in a gap, outside the
+/// words, for zero-length words and when `text` is not the words joined by single spaces.
+pub fn spoken_word(text: &str, words: &[CaptionWord], t_us: i64) -> Option<std::ops::Range<usize>> {
+    let ranges = word_ranges(text, words)?;
+    words.iter().zip(ranges).rev().find(|(w, _)| w.start_us <= t_us && t_us < w.end_us).map(|(_, range)| range)
+}
+
+/// Byte ranges in `text` of the key words: those `pick` marks (none without a pick) and those marked by
+/// hand, less those unmarked by hand. None when `text` is not the words joined by single spaces, so a
+/// caption edited by hand colours nothing.
+pub fn key_words(text: &str, words: &[CaptionWord], pick: Option<KeywordPick>) -> Vec<std::ops::Range<usize>> {
+    let Some(ranges) = word_ranges(text, words) else { return Vec::new() };
+    let letters = |w: &CaptionWord| w.text.chars().filter(|c| c.is_alphanumeric()).count();
+    let said = || words.iter().enumerate().filter(|(_, w)| letters(w) > 0);
+    let picked: Vec<usize> = match pick {
+        None => Vec::new(),
+        Some(KeywordPick::Emphasis) => said().filter(|(_, w)| w.key).map(|(i, _)| i).collect(),
+        Some(KeywordPick::First) => said().next().map(|(i, _)| i).into_iter().collect(),
+        Some(KeywordPick::Last) => said().next_back().map(|(i, _)| i).into_iter().collect(),
+        // The first of the longest, so a tie always marks the same word.
+        Some(KeywordPick::Longest) => {
+            said().rev().max_by_key(|(_, w)| letters(w)).map(|(i, _)| i).into_iter().collect()
+        }
+    };
+    words
+        .iter()
+        .zip(ranges)
+        .enumerate()
+        .filter(|(i, (w, _))| w.marked.unwrap_or(picked.contains(i)))
+        .map(|(_, (_, range))| range)
+        .collect()
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Transform {
+    /// Offset of the layer centre from the canvas centre, as a fraction of canvas width.
+    /// Positive moves right; 0.5 puts the centre on the right edge.
+    pub x: f32,
+    /// Offset of the layer centre from the canvas centre, as a fraction of canvas height.
+    /// Positive moves down; 0.5 puts the centre on the bottom edge.
+    pub y: f32,
+    /// 1.0 fits media inside the canvas and draws text at its style's sizes, which scale with it.
+    pub scale: f32,
+    /// Degrees, clockwise.
+    pub rotation: f32,
+    /// 0 is invisible, 1 opaque.
+    pub opacity: f32,
+    /// Edges cut off the layer. Part of the transform, so keyframes can animate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+    /// A shape that shows only part of the layer. Part of the transform, so keyframes can animate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub mask: Option<Mask>,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, crop: None, mask: None }
+    }
+}
+
+/// A shape over the picture as it shows after rotation and mirroring, before the crop: the layer shows inside it and
+/// fades out over `feather` at its edge. It moves, scales and turns with the layer.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Mask {
+    pub kind: MaskKind,
+    /// Offset of the shape's centre from the layer's centre, as a fraction of the layer's width. Positive moves right.
+    pub x: f32,
+    /// Offset of the shape's centre from the layer's centre, as a fraction of the layer's height. Positive moves down.
+    pub y: f32,
+    /// The shape's width as a fraction of the layer's width; a circle with the same width and height in pixels is
+    /// round. A linear mask has no size.
+    pub width: f32,
+    /// The shape's height as a fraction of the layer's height.
+    pub height: f32,
+    /// Degrees, clockwise, about the shape's centre.
+    pub rotation: f32,
+    /// How far the edge fades from shown to hidden, centred on it, as a fraction of the layer's shorter side; 0 is a
+    /// sharp edge, 1 the softest.
+    pub feather: f32,
+    /// Shows the layer outside the shape and hides it inside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invert: bool,
+}
+
+impl Default for Mask {
+    fn default() -> Self {
+        Self {
+            kind: MaskKind::Circle,
+            x: 0.0,
+            y: 0.0,
+            width: 0.5,
+            height: 0.5,
+            rotation: 0.0,
+            feather: 0.0,
+            invert: false,
+        }
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskKind {
+    /// An ellipse filling `width` × `height`.
+    #[default]
+    Circle,
+    /// `width` × `height`.
+    Rectangle,
+    /// Everything on one side of a line through the centre: above it at rotation 0, to its right at 90. With a
+    /// feather it is a linear gradient.
+    Linear,
+}
+
+/// The widest and tallest mask, as a fraction of the layer's width and height, and how far its centre may sit from
+/// the layer's.
+pub const MAX_MASK_SIZE: f32 = 4.0;
+pub const MAX_MASK_OFFSET: f32 = 2.0;
+
+/// How much of each edge is cut off, as a fraction of the layer's width (left, right) or height (top,
+/// bottom), on the picture as it shows after rotation and mirroring. The rest stays where it was.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Crop {
+    /// The part left visible as left, top, right and bottom edges in 0..1.
+    pub fn visible(crop: Option<Crop>) -> [f32; 4] {
+        let c = crop.unwrap_or_default();
+        [c.left, c.top, 1.0 - c.right, 1.0 - c.bottom]
+    }
+}
+
+/// The edge of a video or image layer.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Shape {
+    /// Corner radius as a share of half the shorter visible side, 0 to 1. 1 rounds the shorter sides
+    /// fully: a circle when the crop leaves a square.
+    pub radius: f32,
+    /// Canvas pixels, drawn outside the edge; 0 draws no border. Multiply a 1080-short-side preset's
+    /// width by min(width, height)/1080 (2 on 4K).
+    pub border_width: f32,
+    /// `#rrggbb` or `#rrggbbaa`
+    pub border_color: String,
+    /// A soft shadow under the layer, 0 (none) to 1.
+    pub shadow: f32,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self { radius: 0.0, border_width: 0.0, border_color: "#ffffff".into(), shadow: 0.0 }
+    }
+}
+
+/// Widest border, in pixels of a 1080p picture.
+pub const MAX_BORDER_WIDTH: f32 = 100.0;
+
+/// What shows behind the person in a video or image clip. Anything but `None` cuts the person out of
+/// every frame with an outline found once per file and fills the rest of the clip's picture.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Background {
+    /// The picture as recorded.
+    #[default]
+    None,
+    /// The clip's own picture blurred behind the person, 0 (lightest) to 1 (strongest).
+    Blur { strength: f32 },
+    /// `#rrggbb` behind the person.
+    Color { color: String },
+    /// An image of the project behind the person, covering the clip's picture.
+    #[serde(rename_all = "camelCase")]
+    Image { asset_id: String },
+}
+
+impl Background {
+    pub fn is_none(&self) -> bool {
+        *self == Background::None
+    }
+}
+
+/// The log profile a camera recorded in. Its picture looks grey and flat until it is turned into normal colour
+/// (`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum LogProfile {
+    /// The picture as recorded.
+    #[default]
+    None,
+    /// Apple Log in BT.2020, iPhone 15 Pro and later.
+    AppleLog,
+    /// Apple Log 2: Apple Log in Apple Wide Gamut, iPhone 17 Pro.
+    AppleLog2,
+    /// Xiaomi Log in BT.2020, Xiaomi 14 Ultra and later.
+    XiaomiLog,
+    /// Sony S-Log3 in S-Gamut3.Cine.
+    SLog3Cine,
+    /// Sony S-Log3 in S-Gamut3.
+    SLog3,
+    /// Sony S-Log2 in S-Gamut.
+    SLog2,
+    /// Canon Log 3 in Cinema Gamut.
+    CanonLog3,
+    /// Canon Log 2 in Cinema Gamut.
+    CanonLog2,
+    /// Panasonic V-Log in V-Gamut.
+    VLog,
+    /// Fujifilm F-Log in F-Gamut.
+    FLog,
+    /// Fujifilm F-Log2 in F-Gamut.
+    FLog2,
+    /// Nikon N-Log in N-Gamut.
+    NLog,
+    /// Leica L-Log in BT.2020.
+    LLog,
+    /// DJI D-Log in D-Gamut.
+    DLog,
+    /// Blackmagic Film Generation 5 in Blackmagic Wide Gamut.
+    BlackmagicFilm5,
+    /// ARRI LogC3 at EI 800 in ARRI Wide Gamut 3.
+    LogC3,
+    /// ARRI LogC4 in ARRI Wide Gamut 4.
+    LogC4,
+}
+
+impl LogProfile {
+    pub fn is_none(&self) -> bool {
+        *self == LogProfile::None
+    }
+}
+
+/// A 3D LUT over a video or image clip.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Lut {
+    /// No LUT.
+    #[default]
+    None,
+    /// A `.cube` file the user imported into Nuzky's LUT library (`crate::color::luts_dir`). `id` is the first 16
+    /// hex digits of the file's SHA-256 and `name` the name it was imported under. `strength`, 0 to 1, mixes the
+    /// LUT's colour over the colour it starts from.
+    File { id: String, name: String, strength: f32 },
+}
+
+impl Lut {
+    pub fn is_none(&self) -> bool {
+        *self == Lut::None
+    }
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextStyle {
+    /// Font family name; `None` uses the bundled default, Inter.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub font_family: Option<String>,
+    /// Canvas pixels before the transform's scale. Multiply a 1080-short-side preset's size by
+    /// min(width, height)/1080 (2 on 4K).
+    pub font_size: f32,
+    /// `#rrggbb`
+    pub color: String,
+    #[serde(default)]
+    pub bold: bool,
+    /// 100 (thin) to 900 (black) in steps of 100; `None` draws 700 when `bold`, otherwise 400. A family without
+    /// that weight draws its nearest one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub font_weight: Option<u16>,
+    /// Outline width in canvas pixels before the transform's scale; 0 disables it. Multiply a
+    /// 1080-short-side preset's width by min(width, height)/1080 (2 on 4K).
+    #[serde(default)]
+    pub stroke_width: f32,
+    #[serde(default = "black")]
+    pub stroke_color: String,
+    /// `#rrggbbaa` box behind the text.
+    #[serde(default)]
+    pub background: Option<String>,
+    /// Lines wrap at this width in canvas pixels before the transform's scale; `None` wraps at 90% of the
+    /// canvas width. Generated captions on vertical videos keep to the Reels and TikTok safe area.
+    /// Multiply a 1080-short-side preset's width by min(width, height)/1080 (2 on 4K).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<f32>,
+    /// `#rrggbb` fill of the word being spoken (karaoke captions); `None` draws every word in `color`.
+    /// Needs the clip's `words`; outline, box, size and wrapping stay the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    /// Key words of a generated caption in their own colour; the word being spoken still takes `highlight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub keywords: Option<Keywords>,
+    /// A soft copy of the letters and their outline under them; `None` draws no shadow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub shadow: Option<TextShadow>,
+    /// Draws the text in capitals, small letters or with each word capitalised; the stored text and its
+    /// words stay as typed.
+    #[serde(default, skip_serializing_if = "LetterCase::is_none")]
+    pub letter_case: LetterCase,
+    /// Extra space after every letter, as a share of the font size; negative pulls letters together.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub letter_spacing: f32,
+    /// Extra space between lines, as a share of the font size, on top of the usual 1.2 line height.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub line_spacing: f32,
+    /// Where the lines of a text with several lines line up; the layer stays where it is.
+    #[serde(default, skip_serializing_if = "TextAlign::is_center")]
+    pub align: TextAlign,
+    /// Corner radius of the background box, as a share of the font size; 1 rounds a box of one line fully.
+    #[serde(default = "box_radius", skip_serializing_if = "is_box_radius")]
+    pub box_radius: f32,
+}
+
+/// Where the lines of a text line up.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl TextAlign {
+    pub fn is_center(&self) -> bool {
+        *self == TextAlign::Center
+    }
+}
+
+/// The background box's corner radius every text had before it could be changed.
+pub const BOX_RADIUS: f32 = 0.25;
+
+fn box_radius() -> f32 {
+    BOX_RADIUS
+}
+
+fn is_box_radius(value: &f32) -> bool {
+    *value == BOX_RADIUS
+}
+
+/// A drop shadow under text, in CapCut's numbers. Blur and distance follow the font size, so the shadow grows
+/// and shrinks with the text.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextShadow {
+    /// `#rrggbb`
+    pub color: String,
+    /// 0 (invisible) to 1.
+    pub opacity: f32,
+    /// CapCut's Blur, 0 to 100 %: 0 is a sharp copy, 100 softens its edge over half the font size.
+    pub blur: f32,
+    /// CapCut's Distance, 0 to 100: how far it falls from the text, 100 being the font size.
+    pub distance: f32,
+    /// The direction it falls, -180 to 180 degrees counterclockwise from the right as in CapCut: -45 falls
+    /// down and to the right, 90 straight up.
+    pub angle: f32,
+}
+
+impl TextShadow {
+    /// How far right and down it falls and how far its edge softens, in the pixels of text `font_size` high.
+    pub fn in_pixels(&self, font_size: f32) -> ((f32, f32), f32) {
+        let share = |value: f32| if value.is_finite() { value.clamp(0.0, MAX_SHADOW) / 100.0 } else { 0.0 };
+        let (distance, blur) = (share(self.distance) * font_size, share(self.blur) * font_size / 2.0);
+        let angle = if self.angle.is_finite() { self.angle.to_radians() } else { 0.0 };
+        ((angle.cos() * distance, -angle.sin() * distance), blur)
+    }
+}
+
+/// `degrees` as the same direction from -180 to 180.
+pub fn wrap_degrees(degrees: f32) -> f32 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// How the letters of a text are drawn, whatever case they were typed in.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum LetterCase {
+    /// As typed.
+    #[default]
+    None,
+    /// ALL CAPITALS.
+    Upper,
+    /// all small letters.
+    Lower,
+    /// The First Letter Of Every Word In Capitals, the rest as typed.
+    Title,
+}
+
+impl LetterCase {
+    pub fn is_none(&self) -> bool {
+        *self == LetterCase::None
+    }
+}
+
+/// How a caption marks its key words. Needs the clip's `words`, like `highlight`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Keywords {
+    /// `#rrggbb` fill of the key words.
+    pub color: String,
+    /// Which words are key besides those marked by hand; `null` only those (Manual). Left out, Emphasis, as
+    /// projects saved before there was a choice have it.
+    #[serde(default = "emphasis")]
+    pub pick: Option<KeywordPick>,
+}
+
+fn emphasis() -> Option<KeywordPick> {
+    Some(KeywordPick::Emphasis)
+}
+
+/// Which words of a caption are key.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum KeywordPick {
+    /// Numbers and words said louder than the rest, as `analyze(kind: "emphasis")` scores speech; some
+    /// captions have none.
+    #[default]
+    Emphasis,
+    /// The first word of every caption.
+    First,
+    /// The last word of every caption.
+    Last,
+    /// The longest word of every caption.
+    Longest,
+}
+
+/// Oversized titles may extend beyond the canvas; these bounds still reject unbounded allocations.
+pub const MAX_FONT_HEIGHT_RATIO: f32 = 2.0;
+pub const MAX_TEXT_WIDTH_RATIO: f32 = 4.0;
+
+/// Canvas pixels per pixel of a preset on a picture this big.
+pub fn unit_of(width: u32, height: u32) -> f32 {
+    width.min(height) as f32 / REFERENCE_SIDE as f32
+}
+
+/// Outlines may be as wide as the text is tall, and up to the inspector's 20 px of a 1080p picture on any size;
+/// `unit` is the picture's `unit_of`, never below 1 so a smaller picture keeps the 20 px.
+pub fn max_stroke_width(font_size: f32, unit: f32) -> f32 {
+    font_size.max(20.0 * unit.max(1.0))
+}
+
+/// The most of a text shadow's Blur and Distance, as in CapCut.
+pub const MAX_SHADOW: f32 = 100.0;
+
+/// Letter and line spacing, as shares of the font size.
+pub const LETTER_SPACING: std::ops::RangeInclusive<f32> = -0.5..=2.0;
+pub const LINE_SPACING: std::ops::RangeInclusive<f32> = -0.6..=3.0;
+
+impl TextStyle {
+    pub fn weight(&self) -> u16 {
+        self.font_weight.unwrap_or(if self.bold { 700 } else { 400 })
+    }
+
+    /// Multiplies the sizes in canvas pixels by `k`, for a canvas `k` times bigger.
+    pub fn scale_pixels(&mut self, k: f32) {
+        self.font_size *= k;
+        self.stroke_width *= k;
+        self.max_width = self.max_width.map(|width| width * k);
+    }
+
+    /// Older project files can bypass session validation when rendered by the CLI.
+    pub fn bounded(&self, canvas: &Canvas) -> Self {
+        let mut style = self.clone();
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        style.font_size = finite(style.font_size, 1.0).clamp(1.0, MAX_FONT_HEIGHT_RATIO * canvas.height.max(1) as f32);
+        style.stroke_width =
+            finite(style.stroke_width, 0.0).clamp(0.0, max_stroke_width(style.font_size, canvas.unit()));
+        style.max_width = style.max_width.map(|width| {
+            finite(width, canvas.width as f32 * 0.9).clamp(1.0, MAX_TEXT_WIDTH_RATIO * canvas.width.max(1) as f32)
+        });
+        style.letter_spacing = finite(style.letter_spacing, 0.0).clamp(*LETTER_SPACING.start(), *LETTER_SPACING.end());
+        style.line_spacing = finite(style.line_spacing, 0.0).clamp(*LINE_SPACING.start(), *LINE_SPACING.end());
+        style.box_radius = finite(style.box_radius, BOX_RADIUS).clamp(0.0, 1.0);
+        if let Some(shadow) = &mut style.shadow {
+            shadow.opacity = finite(shadow.opacity, 0.0).clamp(0.0, 1.0);
+            shadow.blur = finite(shadow.blur, 0.0).clamp(0.0, MAX_SHADOW);
+            shadow.distance = finite(shadow.distance, 0.0).clamp(0.0, MAX_SHADOW);
+            shadow.angle = wrap_degrees(finite(shadow.angle, 0.0));
+        }
+        style
+    }
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
+fn is_zero_us(value: &i64) -> bool {
+    *value == 0
+}
+
+fn black() -> String {
+    "#000000".into()
+}
+
+/// The name New project, the first start and new projects from media give, until someone names it.
+pub const UNTITLED_PROJECT: &str = "Untitled project";
+
+impl Project {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            version: 1,
+            name: name.into(),
+            canvas: Canvas {
+                width: 1080,
+                height: 1920,
+                fps: 30,
+                background: "#000000".into(),
+                background_blur: 0.0,
+                quality_chosen: false,
+            },
+            assets: Vec::new(),
+            tracks: vec![Track {
+                id: "main".into(),
+                kind: TrackKind::Video,
+                name: "Main".into(),
+                muted: false,
+                hidden: false,
+                keep_in_place: false,
+                clips: Vec::new(),
+                translation: None,
+            }],
+            word_corrections: Vec::new(),
+            thumbnails: Vec::new(),
+            reel_candidates: Vec::new(),
+            chapters: Vec::new(),
+            imported: None,
+            script: String::new(),
+            unlinked: false,
+            speech_cuts: Vec::new(),
+            template: None,
+        }
+    }
+
+    /// The oldest format that holds the project: 5 while a clip loops an animation, else 4 while it keeps transcript
+    /// cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked, else 1.
+    pub fn format(&self) -> u32 {
+        let kept = self.speech_cuts.iter().flat_map(|c| &c.tracks).map(|t| &t.track);
+        if self.tracks.iter().chain(kept).any(|t| t.clips.iter().any(|c| c.anim_loop.is_some())) {
+            5
+        } else if !self.speech_cuts.is_empty() {
+            4
+        } else if self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layer)) {
+            3
+        } else if self.unlinked {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn thumbnail(&self, format: ThumbnailFormat) -> Option<&Thumbnail> {
+        self.thumbnails.iter().find(|t| t.format == format)
+    }
+
+    pub fn asset(&self, id: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.id == id)
+    }
+
+    /// End of the last clip on any track.
+    /// Where the video ends: at the last picture or text, or at the last sound when there is
+    /// no picture. Music running past the picture is cut, as in CapCut, so an export never ends
+    /// on black.
+    pub fn duration_us(&self) -> i64 {
+        let end = |audio: bool| {
+            self.tracks
+                .iter()
+                .filter(|t| (t.kind == TrackKind::Audio) == audio)
+                .flat_map(|t| t.clips.iter().map(Clip::end_us))
+                .max()
+        };
+        end(false).or(end(true)).unwrap_or(0)
+    }
+
+    pub fn frame_duration_us(&self) -> f64 {
+        1_000_000.0 / self.canvas.fps.max(1) as f64
+    }
+}
+
+/// Parses `#rgb`, `#rrggbb` or `#rrggbbaa` into straight RGBA in 0..1. Anything else,
+/// including text with non-hex characters, is opaque white.
+pub fn parse_color(s: &str) -> [f32; 4] {
+    let hex = s.trim().trim_start_matches('#');
+    let digits: Option<Vec<u8>> = hex.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect();
+    let digits = digits.unwrap_or_default();
+    let byte = |i: usize| digits[i] * 16 + digits[i + 1];
+    let (r, g, b, a) = match digits.len() {
+        3 => (digits[0] * 17, digits[1] * 17, digits[2] * 17, 255),
+        6 => (byte(0), byte(2), byte(4), 255),
+        8 => (byte(0), byte(2), byte(4), byte(6)),
+        _ => (255, 255, 255, 255),
+    };
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a loop needs format 5: a project without one saves as it did, and an older file has none.
+    #[test]
+    fn a_loop_is_saved_in_format_5_and_nothing_else_is() {
+        let mut project = Project::new("loops");
+        project.tracks[0].clips.push(Clip::new(
+            "text".into(),
+            0,
+            1_000_000,
+            ClipContent::Shape {
+                kind: ShapeKind::Arrow,
+                style: ShapeStyle::new(ShapeKind::Arrow, &project.canvas),
+                transform: Transform::default(),
+            },
+        ));
+        project.tracks[0].clips[0].anim_in = Some(Animation { kind: AnimationKind::Rise, duration_us: 300_000 });
+        assert_eq!(project.format(), 1);
+        assert!(!serde_json::to_string(&project).unwrap().contains("animLoop"));
+        let looped = LoopAnimation { kind: LoopKind::Bounce, duration_us: 800_000, offset_us: 0 };
+        project.tracks[0].clips[0].anim_loop = Some(looped);
+        assert_eq!(project.format(), 5);
+        let saved = serde_json::to_value(&project).unwrap();
+        assert_eq!(
+            saved["tracks"][0]["clips"][0]["animLoop"],
+            serde_json::json!({"kind": "bounce", "durationUs": 800_000})
+        );
+        assert_eq!(serde_json::from_value::<Project>(saved).unwrap(), project);
+        assert_eq!(looped.later(2_000_000).offset_us, 400_000);
+        assert_eq!(LoopAnimation { duration_us: 0, offset_us: -1, ..looped }.bounded().offset_us, 199_999);
+    }
+
+    /// The curves and transitions a project saved before Ease in, Ease out and the newer transitions reads and saves
+    /// as it was.
+    #[test]
+    fn older_keyframe_curves_and_transitions_save_as_they_were() {
+        let transform = serde_json::to_value(Transform::default()).unwrap();
+        for ease in ["linear", "smooth"] {
+            let key = serde_json::json!({"tUs": 500_000, "transform": transform, "ease": ease});
+            assert_eq!(serde_json::to_value(serde_json::from_value::<Keyframe>(key.clone()).unwrap()).unwrap(), key);
+        }
+        for kind in ["dissolve", "fadeBlack", "fadeWhite", "slideLeft", "slideUp", "zoomIn", "wipeLeft", "blur"] {
+            let transition = serde_json::json!({"kind": kind, "durationUs": 500_000});
+            let read: Transition = serde_json::from_value(transition.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), transition);
+        }
+    }
+
+    #[test]
+    fn a_project_saved_before_voiceover_scripts_opens_and_saves_unchanged() {
+        let old = r##"{"version":1,"name":"Old","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000"},"assets":[],"tracks":[{"id":"main","kind":"video","name":"Main","muted":false,"hidden":false,"clips":[]}]}"##;
+        let project: Project = serde_json::from_str(old).unwrap();
+        assert_eq!(project.script, "");
+        assert!(project.chapters.is_empty());
+        let saved = serde_json::to_value(&project).unwrap();
+        assert!(saved.get("script").is_none(), "an empty script adds nothing to the file");
+        assert!(saved.get("chapters").is_none(), "a project without chapters saves as before");
+        assert_eq!(serde_json::to_value(serde_json::from_value::<Project>(saved.clone()).unwrap()).unwrap(), saved);
+
+        let mut with = project;
+        with.script = "Three tips for better sound.\nFirst, get closer.".into();
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains(r#""script":"Three tips for better sound.\nFirst, get closer.""#));
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn text_without_words_or_highlight_saves_as_before() {
+        let old = r##"{"type":"text","text":"Ahoj","style":{"fontFamily":null,"fontSize":95.0,"color":"#ffffff","bold":false,"strokeWidth":7.5,"strokeColor":"#000000","background":null},"transform":{"x":0.0,"y":0.15,"scale":1.0,"rotation":0.0,"opacity":1.0}}"##;
+        let content: ClipContent = serde_json::from_str(old).unwrap();
+        let ClipContent::Text { words, style, .. } = &content else { panic!() };
+        assert!(words.is_empty() && style.highlight.is_none());
+        // Text saved before shadows, case and spacing draws without them.
+        assert!(style.shadow.is_none() && style.letter_case == LetterCase::None);
+        assert_eq!((style.letter_spacing, style.line_spacing), (0.0, 0.0));
+        assert_eq!((style.align, style.box_radius), (TextAlign::Center, BOX_RADIUS));
+        assert_eq!(serde_json::to_string(&content).unwrap(), old);
+    }
+
+    #[test]
+    fn media_without_crop_or_shape_saves_as_before() {
+        let old = r#"{"type":"media","assetId":"a","sourceInUs":0,"volume":1.0,"transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation":0.0,"opacity":1.0},"speed":1.0,"adjust":{"exposure":0.0,"tint":0.0,"highlights":0.0,"shadows":0.0,"fade":0.0,"brightness":0.0,"contrast":0.0,"saturation":0.0,"temperature":0.0,"vignette":0.0},"fadeInUs":0,"fadeOutUs":0,"cleanVoice":false}"#;
+        let content: ClipContent = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&content).unwrap(), old);
+        let saved = serde_json::to_value(&content).unwrap();
+        assert!(
+            ["dereverb", "normalize", "leveler", "log", "lut", "reverse", "ramp"]
+                .iter()
+                .all(|key| saved.get(key).is_none())
+        );
+        let ClipContent::Media { mut transform, dereverb, normalize, leveler, log, lut, reverse, ramp, .. } = content
+        else {
+            panic!()
+        };
+        assert_eq!((dereverb, normalize, leveler, reverse), (0.0, false, 0.0, false));
+        assert!(log.is_none() && lut.is_none() && ramp.is_empty());
+        transform.crop = Some(Crop { left: 0.25, ..Crop::default() });
+        let shape = Some(Shape { radius: 1.0, border_width: 8.0, border_color: "#ff0000".into(), shadow: 0.5 });
+        let json = serde_json::json!({"transform": transform, "shape": shape});
+        assert_eq!(
+            json["transform"]["crop"],
+            serde_json::json!({"left": 0.25, "top": 0.0, "right": 0.0, "bottom": 0.0})
+        );
+        assert_eq!(serde_json::from_value::<Option<Shape>>(json["shape"].clone()).unwrap(), shape);
+        // A transform from before masks has none and saves without one; a mask given by its shape alone takes the
+        // rest from the default.
+        assert!(saved["transform"].get("mask").is_none() && transform.mask.is_none());
+        let linear: Mask = serde_json::from_str(r#"{"kind":"linear","feather":0.3}"#).unwrap();
+        assert_eq!(linear, Mask { kind: MaskKind::Linear, feather: 0.3, ..Mask::default() });
+        assert!(serde_json::to_value(linear).unwrap().get("invert").is_none());
+    }
+
+    #[test]
+    fn a_shape_saves_and_opens_as_it_was_and_is_kept_within_what_draws() {
+        let canvas = Project::new("Shapes").canvas;
+        let mut p = Project::new("Shapes");
+        let style = ShapeStyle {
+            radius: 0.4,
+            fill: Some("#30d15880".into()),
+            ..ShapeStyle::new(ShapeKind::RoundedRectangle, &canvas)
+        };
+        let content = ClipContent::Shape { kind: ShapeKind::RoundedRectangle, style, transform: Transform::default() };
+        p.tracks.push(Track {
+            id: "v1".into(),
+            kind: TrackKind::Video,
+            clips: vec![Clip::new("s".into(), 0, 3_000_000, content)],
+            ..p.tracks[0].clone()
+        });
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains(r##""content":{"type":"shape","kind":"roundedRectangle","style":{"width":540.0,"height":360.0,"fill":"#30d15880","strokeColor":"#ff453a","strokeWidth":12.0,"radius":0.4}"##), "{json}");
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+        // A sharp rectangle saves no corners; an arrow written by hand without a height opens.
+        let arrow: ClipContent = serde_json::from_str(
+            r##"{"type":"shape","kind":"arrow","style":{"width":400,"strokeColor":"#fff","strokeWidth":8}}"##,
+        )
+        .unwrap();
+        let ClipContent::Shape { style, transform, .. } = &arrow else { panic!() };
+        assert_eq!((style.height, style.fill.as_deref(), *transform), (0.0, None, Transform::default()));
+        assert!(!serde_json::to_string(&ShapeStyle::new(ShapeKind::Rectangle, &canvas)).unwrap().contains("radius"));
+
+        // A file that skipped validation draws within bounds: no fill or corners where none draw, a line at least a
+        // pixel thick, no side longer than four times the canvas's shorter side.
+        let wild = ShapeStyle {
+            width: f32::NAN,
+            height: 1e9,
+            fill: Some("#fff".into()),
+            stroke_color: "#000".into(),
+            stroke_width: -3.0,
+            radius: 7.0,
+        };
+        let line = wild.bounded(ShapeKind::Line, &canvas);
+        assert_eq!((line.width, line.height, line.fill, line.stroke_width, line.radius), (1.0, 0.0, None, 1.0, 0.0));
+        let rounded = wild.bounded(ShapeKind::RoundedRectangle, &canvas);
+        assert_eq!((rounded.height, rounded.stroke_width, rounded.radius), (MAX_SHAPE_SIDE * 1080.0, 0.0, 1.0));
+        assert_eq!(
+            ShapeStyle::new(ShapeKind::Ellipse, &canvas).bounded(ShapeKind::Ellipse, &canvas),
+            ShapeStyle::new(ShapeKind::Ellipse, &canvas)
+        );
+        // A line keeps its thickness and an arrow its head on the picture however it is scaled; a rectangle scales.
+        let arrow = ShapeStyle::new(ShapeKind::Arrow, &canvas);
+        assert_eq!(arrow.size(ShapeKind::Arrow, 1.0), (480.0, 2.0 * 0.6 * 48.0));
+        assert_eq!(arrow.size(ShapeKind::Arrow, 2.0).1 * 2.0, 2.0 * 0.6 * 48.0);
+        assert_eq!(ShapeStyle::new(ShapeKind::Rectangle, &canvas).size(ShapeKind::Rectangle, 2.0), (540.0, 360.0));
+    }
+
+    #[test]
+    fn spoken_word_follows_the_words_and_ignores_edited_text() {
+        let word = |text: &str, start_us, end_us| CaptionWord {
+            text: text.into(),
+            start_us,
+            end_us,
+            key: false,
+            marked: None,
+        };
+        let words = [word("Příliš", 0, 300), word("žluťoučký", 400, 800), word("kůň", 800, 800)];
+        let text = "Příliš žluťoučký kůň";
+        let at = |t| spoken_word(text, &words, t).map(|r| &text[r]);
+        assert_eq!(at(0), Some("Příliš"));
+        assert_eq!(at(299), Some("Příliš"));
+        // The gap, the end of a word, a zero-length word and the time outside the words.
+        for t in [-1, 300, 399, 800, 801, 5_000] {
+            assert_eq!(at(t), None, "{t}");
+        }
+        assert_eq!(at(400), Some("žluťoučký"));
+        assert_eq!(at(799), Some("žluťoučký"));
+        // A manual edit, a cut inside a character, a double space or a missing word: nothing.
+        for edited in
+            ["Příliš žluťoučký kůň!", "Prilis zlutoucky kun", "Příliš  žluťoučký kůň", "Příliš žluťoučký", "Pří"]
+        {
+            assert_eq!(spoken_word(edited, &words, 500), None, "{edited}");
+        }
+        assert_eq!(spoken_word("", &[], 0), None);
+    }
+
+    #[test]
+    fn key_words_follow_their_pick_and_ignore_edited_text() {
+        let word = |text: &str, key| CaptionWord { text: text.into(), start_us: 0, end_us: 1, key, marked: None };
+        let words = [word("–", false), word("Stojí", false), word("450", true), word("korun!", false)];
+        let text = "– Stojí 450 korun!";
+        let picked = |pick| key_words(text, &words, Some(pick)).into_iter().map(|r| &text[r]).collect::<Vec<_>>();
+        assert_eq!(picked(KeywordPick::Emphasis), ["450"]);
+        // A dash is no word; the first longest wins a tie.
+        assert_eq!(picked(KeywordPick::First), ["Stojí"]);
+        assert_eq!(picked(KeywordPick::Last), ["korun!"]);
+        assert_eq!(picked(KeywordPick::Longest), ["Stojí"]);
+        assert!(key_words("– Stojí 450 korun.", &words, Some(KeywordPick::First)).is_empty());
+        // A style without keywords reads and writes as before.
+        let style: TextStyle = serde_json::from_str(r##"{"fontSize":95.0,"color":"#ffffff"}"##).unwrap();
+        assert!(style.keywords.is_none() && !serde_json::to_string(&style).unwrap().contains("keywords"));
+        // Key words saved before Manual existed keep Emphasis; Manual stays Manual through a save.
+        let old: Keywords = serde_json::from_str(r##"{"color":"#ffd400"}"##).unwrap();
+        assert_eq!(old.pick, Some(KeywordPick::Emphasis));
+        let manual: Keywords = serde_json::from_str(r##"{"color":"#ffd400","pick":null}"##).unwrap();
+        assert_eq!(manual.pick, None);
+        assert_eq!(serde_json::from_str::<Keywords>(&serde_json::to_string(&manual).unwrap()).unwrap(), manual);
+    }
+
+    #[test]
+    fn parses_colors() {
+        assert_eq!(parse_color("#ff0000"), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(parse_color("#00000080")[3], 128.0 / 255.0);
+        assert_eq!(parse_color("#fff"), [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(parse_color(" #0a0 "), [0.0, 170.0 / 255.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn malformed_colors_fall_back_to_white_without_panicking() {
+        for color in ["#€", "€", "#é1", "#ffé", "#ff00zz", "#+f+f+f", "#ff00€0", "", "#", "#ff00", "red"] {
+            assert_eq!(parse_color(color), [1.0; 4], "{color:?}");
+        }
+    }
+}

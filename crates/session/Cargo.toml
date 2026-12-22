@@ -1,0 +1,19 @@
+[package]
+name = "nuzky-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nuzky-engine.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.11.0"
+dunce = "1.0.5"
+
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts = ["dep:ts-rs", "nuzky-engine/ts"]

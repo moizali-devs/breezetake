@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = ["crates/preview", "crates/engine", "crates/cli", "src-tauri", "crates/analysis", "crates/session", "crates/mcp", "crates/agent", "crates/vision", "crates/interchange", "crates/chatgpt", "crates/oauth", "crates/account", "crates/mobile", "crates/core"]
+
+[workspace.package]
+version = "0.1.21-alpha"
+edition = "2024"
+license = "GPL-3.0-or-later"
+homepage = "https://nuzky.app"
+repository = "https://github.com/nuzkyapp/nuzky"
+
+[workspace.dependencies]
+nuzky-preview = { path = "crates/preview" }
+nuzky-session = { path = "crates/session" }
+nuzky-mcp = { path = "crates/mcp" }
+nuzky-agent = { path = "crates/agent" }
+nuzky-analysis = { path = "crates/analysis" }
+nuzky-vision = { path = "crates/vision" }
+nuzky-interchange = { path = "crates/interchange" }
+nuzky-chatgpt = { path = "crates/chatgpt" }
+nuzky-oauth = { path = "crates/oauth" }
+nuzky-account = { path = "crates/account" }
+nuzky-core = { path = "crates/core" }
+schemars = "1.2.2"
+ts-rs = "12.0.1"
+nuzky-engine = { path = "crates/engine" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+# Backtraces keep their files and lines; full debug info made every test binary ten times larger and the build
+# and linking slower.
+debug = "line-tables-only"
+
+# The app crate is mostly glue between the UI and the engine. Optimising it took 7 of the 9 s a rebuild cost after an
+# edit there; without it the debug app prepared an hour of sound no slower, and the preview and export flows pass.
+[profile.dev.package.nuzky-app]
+opt-level = 0
+
+# Build scripts and their dependencies get the same debug info as the rest, so `cargo clippy` and `cargo test`
+# share them: with none, whisper.cpp and the FFmpeg bindings built twice in every new checkout.
+[profile.dev.build-override]
+debug = "line-tables-only"
+
+# Unoptimised, the bindgen in ffmpeg-sys-next 9.1.1's build script overflows the 1 MB main thread stack of Windows.
+# Release build scripts get the opt-level that `[profile.dev.package."*"]` already gives them in dev builds.
+[profile.release.build-override]
+opt-level = 2
+
+# wgpu 30.0.1 with gfx-rs/wgpu#10124, which no wgpu release has yet (docs/BUILDING.md, Patched wgpu).
+# whisper-rs 0.16.0 and whisper-rs-sys 0.15.0 with whisper.cpp and ggml as shared libraries and ggml's CPU code built
+# once per instruction set, which no whisper-rs release offers yet (docs/BUILDING.md, Patched whisper-rs).
+[patch.crates-io]
+naga = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+naga-types = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu-core = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu-core-deps-apple = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu-core-deps-emscripten = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu-core-deps-windows-linux-android = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu-hal = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu-naga-bridge = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+wgpu-types = { git = "https://github.com/nuzkyapp/wgpu", rev = "16923b98656308c7dcd34b35b41c52677ba19724" }
+whisper-rs = { git = "https://github.com/nuzkyapp/whisper-rs", rev = "36c36405b3a65d480c2d2f1040a990be8c8da55f" }
+whisper-rs-sys = { git = "https://github.com/nuzkyapp/whisper-rs", rev = "36c36405b3a65d480c2d2f1040a990be8c8da55f" }
