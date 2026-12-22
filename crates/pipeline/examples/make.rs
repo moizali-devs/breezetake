@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use talking_cut_pipeline::engine::EngineConfig;
+use talking_cut_pipeline::models;
 use talking_cut_pipeline::settings::Settings;
 use talking_cut_pipeline::stages::{Job, finish, prepare};
 
@@ -15,8 +16,11 @@ fn main() -> Result<(), String> {
         return Err("give an engine, a data folder, a work folder, a video, a title and a settings file".into());
     };
     let home = std::env::var("TALKING_CUT_ENGINE_HOME").ok().map(|home| ("USERPROFILE".to_owned(), home));
+    // A prebuilt Nuzky used as the engine cannot download the speech files.
+    let fetches = !engine.contains("nuzky");
     let engine =
-        EngineConfig { exe: engine.into(), data: data.into(), fetches: false, env: home.into_iter().collect() };
+        EngineConfig { exe: engine.into(), data: data.into(), fetches, env: home.into_iter().collect() };
+    models::fetch(&engine, &Arc::default(), &mut |_| {})?;
     let job = Job { engine, source: video.into(), folder: work.into(), cancel: Arc::default() };
     let settings = Settings::load(&PathBuf::from(settings), work.into());
     let begun = Instant::now();

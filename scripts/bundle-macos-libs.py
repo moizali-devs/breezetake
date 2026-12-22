@@ -17,7 +17,7 @@ def run(*args):
 
 
 app = Path(sys.argv[1]).resolve()
-binary = app / 'Contents/MacOS/nuzky-app'
+binary = app / 'Contents/MacOS/talking-cut'
 frameworks = app / 'Contents/Frameworks'
 frameworks.mkdir(parents=True, exist_ok=True)
 
