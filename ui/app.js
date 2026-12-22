@@ -32,7 +32,7 @@ const size = ({ width, height, fps }) => {
 const several = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const making = (card) => ['waiting', 'working'].includes(card.status);
 // Once the words are checked and the video is being drawn, its photos stay as they are.
-const locked = (card) => making(card) && card.cut_us !== null;
+const locked = (card) => card.drawing;
 
 let view = { setup: { status: 'ready' }, cards: [] };
 let settings = null;
@@ -42,12 +42,13 @@ const current = () => view.cards.find((card) => card.id === chosen);
 // ---- The video on the stage -------------------------------------------------------------------------------------
 // It plays the original with the title, captions and photos drawn over it, and leaves out what was cut as soon as that
 // is known. A finished video plays as it is. Times are microseconds; `at` is a time of what is being played.
-const film = { id: null, mode: '', at: 0, long: 1, fresh: true, kept: [], plan: null, sources: {}, playing: false, asked: '' };
+const film = { id: null, mode: '', made: 0, at: 0, long: 1, fresh: true, kept: [], plan: null, sources: {}, playing: false, asked: '' };
 const video = $('film');
 const phone = $('phone');
 
-const toSource = (at) => {
-  if (film.mode !== 'cut') return at;
+const inCut = (mode) => mode === 'cut' || mode === 'after';
+const sourceOf = (at) => {
+  if (!film.kept.length) return at;
   let before = 0;
   for (const [from, long] of film.kept) {
     if (at < before + long) return from + at - before;
@@ -56,6 +57,7 @@ const toSource = (at) => {
   const last = film.kept.at(-1);
   return last[0] + last[1];
 };
+const toSource = (at) => (film.mode === 'cut' ? sourceOf(at) : at);
 // Where a time of the original is in the cut video, and whether it was cut out.
 const toCut = (source) => {
   let before = 0;
@@ -68,21 +70,23 @@ const toCut = (source) => {
 };
 
 function modeOf(card) {
-  if (card.status === 'done') return document.querySelector('[name=versus]:checked').value === 'before' ? 'before' : 'after';
+  // A finished video that would be different now is shown as it will be.
+  if (card.status === 'done') return document.querySelector('[name=versus]:checked').value === 'before' ? 'before' : card.changed ? 'cut' : 'after';
   return card.kept.length ? 'cut' : 'whole';
 }
 
 async function showFilm(card) {
   const mode = modeOf(card);
-  const key = [card.id, mode, card.status === 'done' && card.output, card.kept.length].join();
+  const key = [card.id, mode, card.made, card.kept.length, card.cut_us].join();
   if (key === film.key) return;
   const same = film.id === card.id;
   const was = film.mode;
-  const source = same ? toSource(film.at) : 0;
+  const source = same && inCut(was) ? sourceOf(film.at) : film.at;
+  const finishedNow = mode === 'after' && film.made !== card.made;
   film.key = key;
   pause();
-  Object.assign(film, { id: card.id, mode, kept: card.kept });
-  film.long = mode === 'cut' || mode === 'after' ? card.cut_us : card.clip.duration_us;
+  Object.assign(film, { id: card.id, mode, made: card.made, kept: card.kept });
+  film.long = inCut(mode) ? card.cut_us : card.clip.duration_us;
   if (!same) {
     film.at = Math.min(card.clip.duration_us / 4, 2e6);
     film.fresh = true;
@@ -96,13 +100,12 @@ async function showFilm(card) {
       $('glow').src = url;
       for (const look of document.querySelectorAll('.look')) look.style.backgroundImage = `url(${url})`;
     });
-  } else if (mode === 'after' && ['whole', 'cut'].includes(was)) {
+  } else if (finishedNow) {
     // A video that was just finished starts at its beginning.
     film.at = Math.min(film.long / 4, 2e6);
     film.fresh = true;
-  } else if (was !== mode) {
-    film.at = mode === 'cut' || mode === 'after' ? toCut(source).at
-      : mode === 'before' && was === 'after' ? sourceOf(film.at) : film.at;
+  } else {
+    if (inCut(was) !== inCut(mode)) film.at = inCut(mode) ? toCut(source).at : source;
     film.at = Math.min(film.at, film.long - 1);
   }
   draw();
@@ -119,13 +122,6 @@ async function showFilm(card) {
   video.src = url;
   video.load();
 }
-const sourceOf = (at) => {
-  const mode = film.mode;
-  film.mode = 'cut';
-  const source = toSource(at);
-  film.mode = mode;
-  return source;
-};
 video.onloadedmetadata = () => { video.currentTime = toSource(film.at) / 1e6; };
 video.onseeked = () => video.classList.add('ready');
 video.onloadeddata = () => { if (Math.abs(video.currentTime - toSource(film.at) / 1e6) < 0.2) video.classList.add('ready'); };
@@ -182,8 +178,8 @@ for (const input of document.querySelectorAll('[name=versus]')) input.onchange =
 
 // Words, photo and position for the present moment.
 const scaled = (element, text, wide) => {
-  element.style.scale = '';
-  if (text && element.offsetWidth > wide * film.unit) element.style.scale = wide * film.unit / element.offsetWidth;
+  element.style.transform = '';
+  if (text && element.offsetWidth > wide * film.unit) element.style.transform = `translate(-50%, -50%) scale(${wide * film.unit / element.offsetWidth})`;
 };
 function letters(element, text, look) {
   const key = text ? JSON.stringify([text, look]) : '';
@@ -227,12 +223,11 @@ function draw() {
 }
 
 // What to draw: asked again whenever the title, an option, a word or a photo changes. The newest answer counts.
-const drafts = new Map();
 let planAsked = 0;
 async function plan() {
   const id = chosen;
   const turn = ++planAsked;
-  const found = id === null ? null : await invoke('preview', { id, fixes: drafts.get(id) ?? {} });
+  const found = id === null ? null : await invoke('preview', { id });
   if (turn !== planAsked || film.id !== id) return;
   film.plan = found;
   draw();
@@ -428,6 +423,7 @@ function newRow(card) {
   row.main = make('button', { className: 'card', onclick: () => choose(card.id) }, row.thumb, make('span', { className: 'lines' }, row.name, row.state));
   const off = make('button', { className: 'row-off', onclick: () => remove(card.id) }, icon('close'));
   off.setAttribute('aria-label', `Remove ${card.name}`);
+  row.name.dir = 'auto';
   off.title = 'Remove from the list';
   row.root = make('li', {}, row.main, off);
   row.root.dataset.id = card.id;
@@ -446,9 +442,11 @@ const said = (card) => ({
 }[card.status]());
 function showRows(cards) {
   for (const [id, row] of rows) if (!cards.some((card) => card.id === id)) { row.root.remove(); rows.delete(id); }
-  for (const card of cards) {
+  cards.forEach((card, i) => {
     if (!rows.has(card.id)) rows.set(card.id, newRow(card));
     const row = rows.get(card.id);
+    // One that was put back has its old place.
+    if ($('cards').children[i] !== row.root) $('cards').insertBefore(row.root, $('cards').children[i]);
     row.root.setAttribute('aria-current', card.id === chosen);
     const name = card.title.trim().replace(/\s+/g, ' ') || card.name;
     if (row.name.textContent !== name) { row.name.textContent = name; row.main.title = card.name; }
@@ -463,7 +461,7 @@ function showRows(cards) {
     }
     if (badge === 'ring') row.ring.lastChild.style.strokeDashoffset = 100 - card.progress * 100;
     if (card.has_picture && !row.asked) { row.asked = true; picture(card.id).then((url) => { if (url) row.thumb.style.backgroundImage = `url(${url})`; }); }
-  }
+  });
 }
 $('cards').onkeydown = (event) => {
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -482,10 +480,31 @@ function choose(id) {
 }
 function remove(id) {
   const at = view.cards.findIndex((card) => card.id === id);
+  if (at < 0) return;
+  const name = view.cards[at].title.trim().replace(/\s+/g, ' ') || view.cards[at].name;
+  const stopped = making(view.cards[at]);
   const next = view.cards[at + 1] ?? view.cards[at - 1];
   if (id === chosen) { closeWord(); chosen = next?.id ?? null; }
-  drafts.delete(id);
   invoke('remove', { id });
+  toast(`\u201c${name.length > 40 ? `${name.slice(0, 38)}\u2026` : name}\u201d was ${stopped ? 'stopped and ' : ''}removed.`, 'Undo', async () => {
+    if (!await invoke('restore', { id })) return;
+    await refresh();
+    choose(id);
+  });
+}
+// Starts one video, or all that are ready. When they could not be saved, the folder is asked for first.
+async function start(id) {
+  try { await invoke('start', { id }); folderBad(''); } catch (error) { folderBad(error); }
+}
+function folderBad(text) {
+  $('folder-bad').textContent = text;
+  $('folder-bad').hidden = !text;
+  $('folder').classList.toggle('wrong', !!text);
+  if (!text) return;
+  if ($('compose').hidden) { toast(text); return; }
+  if ($('more-part').hidden) $('more').click();
+  $('folder').scrollIntoView({ behavior: calm.matches ? 'auto' : 'smooth', block: 'center' });
+  $('folder').focus({ preventScroll: true });
 }
 
 // ---- The panel --------------------------------------------------------------------------------------------------
@@ -500,6 +519,8 @@ title.oninput = async () => {
   film.titled = true;
   await invoke('set_title', { id: card.id, title: title.value });
   plan();
+  // A finished video may be different now.
+  if (card.status === 'done') refresh();
 };
 
 function addPhotosButton(id, first) {
@@ -507,16 +528,14 @@ function addPhotosButton(id, first) {
   add.setAttribute('aria-label', 'Add photos');
   return add;
 }
-const madeWith = new Map();
 function showPhotos(card) {
-  if (card.status !== 'done') madeWith.set(card.id, card.photos.map((photo) => photo.id));
-  const key = JSON.stringify([card.id, card.photos.map((photo) => [photo.id, photo.status]), card.status]);
+  const fresh = card.status === 'done' && card.changed && card.photos.some((photo) => photo.word === null);
+  const key = JSON.stringify([card.id, card.photos.map((photo) => [photo.id, photo.status]), card.status, fresh]);
   if (key === showPhotos.key) return;
   showPhotos.key = key;
   const bad = card.photos.find((photo) => photo.status === 'unusable');
-  const fresh = card.photos.some((photo) => !madeWith.get(card.id)?.includes(photo.id));
   const hint = bad ? `${bad.name}: ${bad.error}`
-    : card.status === 'done' && fresh ? 'Press Make again to put it in the video.'
+    : fresh ? 'Press Make again, then click the word where it appears.'
     : card.photos.length && card.status !== 'done' ? 'After the cut, you click the word where each one appears.' : '';
   // Tiles that stay are not made again, so only new ones pop in.
   const kept = new Map([...$('photos').querySelectorAll('.photo')].map((tile) => [tile.dataset.key, tile]));
@@ -537,9 +556,9 @@ function showPhotos(card) {
 const STEPS = {
   hear: ['Listening to what you say', ['Starting', 'Opening the video', 'Listening to what you say']],
   cut: ['Cutting the pauses', ['Cutting the quiet parts']],
+  room: ['Finding room for the words', ['Finding room for the words']],
   you: ['', []],
-  room: ['Finding room for the words', ['Finding room for the words', 'Adding captions and title']],
-  make: ['Making your video', ['Making your video']],
+  make: ['Making your video', ['Adding captions and title', 'Making your video']],
 };
 function showSteps(card) {
   const photos = card.photos.length > 0;
@@ -547,7 +566,7 @@ function showSteps(card) {
   const names = { ...Object.fromEntries(Object.entries(STEPS).map(([step, [name]]) => [step, name])), you: photos ? 'You place the photos' : 'You check the words' };
   let now = steps.findIndex((step) => STEPS[step][1].includes(card.stage));
   // "Starting" comes again after the person was asked.
-  if (card.cut_us !== null && now < 2) now = steps.indexOf('room');
+  if (card.cut_us !== null && now < 2) now = steps.indexOf(card.stage.startsWith('Cutting') ? 'room' : 'make');
   else if (now < 0) now = card.stage === 'Stopping' ? showSteps.now ?? 0 : -1;
   showSteps.now = now;
   $('work-title').textContent = card.title.trim() || card.name;
@@ -570,18 +589,20 @@ function showSteps(card) {
 function showFoot(card) {
   const ready = view.cards.filter((one) => one.status === 'ready').length;
   const goAll = (kind) => { const go = button(card.status !== 'ready' && card.status !== 'opening' && card.status !== 'unusable' ? (ready > 1 ? `Make the other ${ready} videos` : 'Make the other video')
-    : ready > 1 ? `Make my ${ready} videos` : 'Make my video', () => invoke('start', { id: null }), kind); go.id = 'go'; return go; };
+    : ready > 1 ? `Make my ${ready} videos` : 'Make my video', () => start(null), kind); go.id = 'go'; return go; };
   const { id, status } = card;
   const photos = card.photos.length > 0;
   const loose = card.photos.filter((photo) => photo.word === null && photo.status !== 'unusable').length;
-  const fixed = Object.keys(drafts.get(id) ?? {}).length;
-  const key = JSON.stringify([id, status, card.error, card.cut_us, photos, ready, card.stage, view.setup.status, status === 'checking' && [loose, fixed, card.photos.map((photo) => photo.status)]]);
+  const fixed = Object.keys(card.fixes).length;
+  const lost = card.lost ? `${several(card.lost, 'earlier fix fits', 'earlier fixes fit')} no word any more` : '';
+  const key = JSON.stringify([id, status, card.changed, card.recut, card.output, lost, card.error, card.cut_us, photos, ready, card.stage, view.setup.status, status === 'checking' && [loose, fixed, card.photos.map((photo) => photo.status)]]);
   $('foot-meter').hidden = status !== 'working';
   if (status === 'working') $('foot-meter').firstElementChild.style.transform = `scaleX(${card.progress})`;
   if (key === showFoot.key) return;
   showFoot.key = key;
   const say = (big, small = '', bad = false) => [...(big ? [make('b', { className: bad ? 'bad' : '', textContent: big })] : []), ...(small ? [make('span', { className: bad && !big ? 'bad' : '', textContent: small })] : [])];
   const others = ready ? [goAll('wide')] : [];
+  const where = (kind) => button(mac ? 'Show in Finder' : 'Show in folder', () => reveal(id), kind);
   const stop = () => button('Stop', () => { delete showFoot.key; invoke('cancel', { id }); });
   const [words, buttons] = {
     opening: () => { const go = goAll('main'); go.disabled = !ready; return [[], [go]]; },
@@ -589,15 +610,20 @@ function showFoot(card) {
     waiting: () => [say('', view.setup.status === 'downloading' ? 'Starts when the speech tools are here.' : card.cut_us !== null ? 'Next in line.' : 'Waiting for its turn.'), [stop()]],
     working: () => [say('', card.stage === 'Stopping' ? 'Stopping' : ''), [stop()]],
     checking: () => {
-      const finish = button('Finish the video', () => { closeWord(); invoke('words_checked', { id, fixes: drafts.get(id) ?? {} }); }, 'main');
+      const finish = button('Finish the video', async () => { await closeWord(); invoke('words_checked', { id }); }, 'main');
       finish.id = 'finish';
       finish.disabled = card.photos.some((photo) => photo.status === 'opening');
-      return [say('', [loose && `${several(loose, 'photo has', 'photos have')} no word yet and will be left out`, fixed && `${several(fixed, 'word', 'words')} changed`].filter(Boolean).join(', ')), [stop(), finish]];
+      return [say('', [loose && `${several(loose, 'photo has', 'photos have')} no word yet and will be left out`, fixed && `${several(fixed, 'word', 'words')} changed`, lost].filter(Boolean).join(', ')), [stop(), finish]];
     },
-    done: () => [say('Your video is ready', card.cut_us ? `${time(card.clip.duration_us)} is now ${time(card.cut_us)}.` : ''), [
-      button('Make again', () => invoke('start', { id })),
-      button(mac ? 'Show in Finder' : 'Show in folder', () => reveal(id), 'main'), ...others]],
-    failed: () => [say('', card.error, true), [button('Try again', () => invoke('start', { id }), 'main'), ...others]],
+    done: () => {
+      const redo = button('Make again', () => start(id), card.changed ? 'main' : '');
+      if (card.changed) {
+        redo.id = 'again';
+        return [say('Make it again to use your changes', card.recut ? 'The pauses are cut again then. The finished video is still the old one.' : 'This is how it will look. The finished video is still the old one.'), [where(''), redo, ...others]];
+      }
+      return [say('Your video is ready', [card.cut_us && `${time(card.clip.duration_us)} is now ${time(card.cut_us)}.`, lost && `${lost}.`].filter(Boolean).join(' ')), [redo, where('main'), ...others]];
+    },
+    failed: () => [say('', card.error, true), [...(card.output ? [where('')] : []), button('Try again', () => start(id), 'main'), ...others]],
     unusable: () => [[], [...(ready ? [goAll('main')] : [button('Remove it from the list', () => remove(id), 'main')])]],
   }[status]();
   $('foot-say').replaceChildren(...words);
@@ -610,6 +636,8 @@ async function reveal(id) {
 
 // ---- Everything together ----------------------------------------------------------------------------------------
 const seen = new Map();
+// How often each was finished when it was last shown.
+const made = new Map();
 function show(next) {
   view = next;
   const { setup, cards } = view;
@@ -623,9 +651,8 @@ function show(next) {
   if (asks && making(current()) && !typing) chosen = asks.id;
   const card = current();
   const was = card && seen.get(card.id);
-  for (const id of seen.keys()) if (!cards.some((one) => one.id === id)) { seen.delete(id); drafts.delete(id); strip.sounds.delete(id); strip.closed.delete(id); pictures.delete(id); }
+  for (const id of seen.keys()) if (!cards.some((one) => one.id === id)) { seen.delete(id); strip.sounds.delete(id); strip.closed.delete(id); pictures.delete(id); }
   for (const one of cards) {
-    if (!['checking', 'waiting', 'working'].includes(one.status)) drafts.delete(one.id);
     if (!one.kept.length) strip.closed.delete(one.id);
     seen.set(one.id, one.status);
   }
@@ -636,7 +663,7 @@ function show(next) {
   $('setup-retry').hidden = !failed;
   $('setup-title').hidden = failed;
   $('setup-title').textContent = 'Getting the speech tools, only this once.';
-  $('setup-text').textContent = failed ? setup.error : `${(setup.progress * 1.3).toFixed(2)} of 1.3 GB. ${cards.length ? 'You can already type titles.' : 'You can already add videos.'}`;
+  $('setup-text').textContent = failed ? setup.error : `${(setup.progress * 1.3).toFixed(2)} of 1.3 GB. ${!card ? 'You can already add videos.' : ['waiting', 'working'].includes(card.status) ? 'Your video starts by itself after that.' : 'You can already type titles.'}`;
   $('setup-bar').style.transform = `scaleX(${setup.progress})`;
 
   const classes = document.body.classList;
@@ -679,16 +706,18 @@ function show(next) {
     if (moved || fit.of !== card.id) { fit(moved && fit.of === card.id); fit.of = card.id; }
     showFilm(card);
     showStrip(card);
-    const key = JSON.stringify([card.id, card.status, card.studied, card.kept.length, card.photos.map((photo) => [photo.id, photo.word, photo.seconds, photo.size]), settings]);
+    const key = JSON.stringify([card.id, card.status, card.studied, card.kept.length, card.photos.map((photo) => [photo.id, photo.word, photo.seconds, photo.size]), card.fixes, card.title, settings]);
     if (key !== show.planned) { show.planned = key; plan().then(() => { if (current()) pins(current()); }); }
   }
-  if (card.status === 'done' && was && was !== 'done') {
+  if (card.status === 'failed' && card.bad_folder && was && was !== 'failed') folderBad(card.error);
+  if (card.status === 'done' && was && made.has(card.id) && made.get(card.id) !== card.made) {
     phone.classList.remove('finished');
     void phone.offsetWidth;
     phone.classList.add('finished');
     $('compose').scrollTop = 0;
   }
   if (card.status !== 'done') phone.classList.remove('finished');
+  made.set(card.id, card.made);
   if (checking) openChecker(card); else { checker.id = null; follow.word = null; }
 }
 
@@ -724,6 +753,8 @@ function showSettings() {
 async function save(change) {
   settings = await invoke('save_settings', { settings: { ...settings, ...change } });
   showSettings();
+  // Finished videos may be different now.
+  refresh();
 }
 for (const input of document.querySelectorAll('#compose input[type=radio]')) {
   input.onchange = () => save(input.name === 'title' ? { title_fades: input.value === 'fades' } : { [input.name]: input.value });
@@ -744,16 +775,15 @@ $('more').onclick = () => {
 };
 
 // ---- Checking the words and placing photos ----------------------------------------------------------------------
-// Corrections stay in `drafts`, so they are still there after looking at another video.
+// Every correction goes to the queue at once, which keeps it when the video is stopped or made again.
 const checker = { id: null, words: [], fixes: {}, spots: [], photos: [], held: null, trayShown: '' };
 async function openChecker(card) {
   if (checker.id === card.id) { showTray(card); return; }
   const id = card.id;
   checker.id = id;
-  if (!drafts.has(id)) drafts.set(id, {});
   const words = await invoke('words', { id });
   if (checker.id !== id) return;
-  Object.assign(checker, { words, fixes: drafts.get(id), spots: [], photos: [], held: null, trayShown: '' });
+  Object.assign(checker, { words, fixes: { ...current().fixes }, spots: [], photos: [], held: null, trayShown: '' });
   const paragraphs = [make('p')];
   let sentences = 0;
   words.forEach((word, i) => {
@@ -833,7 +863,7 @@ function wordButton(i) {
     onclick: (event) => (checker.held === null ? editWord(i, event.currentTarget) : placeHeld(i)) });
 }
 let openWord = null;
-const closeWord = () => openWord?.(true);
+const closeWord = () => { openWord?.(true); return closeWord.saved; };
 function editWord(i, from) {
   pause();
   film.fresh = false;
@@ -843,9 +873,9 @@ function editWord(i, from) {
   input.size = Math.max(4, input.value.length + 1);
   input.oninput = () => { input.size = Math.max(4, input.value.length + 1); };
   let open = true;
-  const fixes = checker.fixes;
+  const { id, fixes } = checker;
   const close = openWord = (keep) => {
-    if (!open) return;
+    if (!open) return null;
     open = false;
     openWord = null;
     const text = input.value.trim().replace(/\s+/g, ' ');
@@ -853,8 +883,7 @@ function editWord(i, from) {
     else if (keep) fixes[i] = text;
     const word = wordButton(i);
     input.replaceWith(word);
-    refresh();
-    plan();
+    closeWord.saved = keep ? invoke('fix_word', { id, word: i, text: fixes[i] ?? null }).then(() => { refresh(); plan(); }) : null;
     return word;
   };
   input.onblur = () => close(true);
@@ -881,8 +910,8 @@ $('text').onkeydown = (event) => {
 const acts = {
   add: () => invoke('pick_videos'),
   photos: () => { const card = current(); if (card && card.status !== 'unusable' && !locked(card)) invoke('pick_photos', { id: card.id }); },
-  make: () => ($('go') ?? $('finish'))?.click(),
-  reveal: () => { const card = current(); if (card?.status === 'done') reveal(card.id); },
+  make: () => ($('again') ?? $('go') ?? $('finish'))?.click(),
+  reveal: () => { const card = current(); if (card?.output && ['done', 'failed'].includes(card.status)) reveal(card.id); },
   remove: () => { if (chosen !== null) remove(chosen); },
   about: () => { if (!$('about').open) $('about').showModal(); },
 };
@@ -890,6 +919,14 @@ $('drop').onclick = $('add').onclick = $('side-add').onclick = acts.add;
 $('remove').onclick = acts.remove;
 $('about-open').onclick = acts.about;
 $('about-close').onclick = () => $('about').close();
+$('leave-stay').onclick = () => $('leave').close();
+$('leave-quit').onclick = () => invoke('quit');
+listen('quit', ({ payload: words }) => {
+  closeWord();
+  $('leave-text').textContent = words ? 'You are not done yet. The words you fixed and the photos you placed are lost when you quit.'
+    : 'A video is still being made. It stops when you quit.';
+  if (!$('leave').open) $('leave').showModal();
+});
 $('setup-retry').onclick = () => invoke('retry_setup');
 listen('menu', ({ payload }) => acts[payload]?.());
 addEventListener('keydown', (event) => {
@@ -898,7 +935,9 @@ addEventListener('keydown', (event) => {
     event.preventDefault();
     $('play').click();
   }
-  // A Mac has these in its menus.
+  // In a text field these keys delete text, so they are not in the menu.
+  if (mac && event.metaKey && event.key === 'Backspace' && !typing && !document.querySelector('dialog[open]')) { event.preventDefault(); acts.remove(); }
+  // A Mac has the others in its menus.
   if (mac || !event.ctrlKey) return;
   const act = { o: event.shiftKey ? 'photos' : 'add', O: 'photos', Enter: 'make' }[event.key];
   if (act) { event.preventDefault(); acts[act](); }
@@ -949,11 +988,16 @@ function drag(files) {
   aim(files?.at);
 }
 let toastEnds;
-function toast(text) {
-  $('toast').textContent = text;
+function toast(text, act = '', onclick = null) {
+  const [words, undo] = $('toast').children;
+  const end = () => $('toast').classList.remove('on');
+  words.textContent = text;
+  undo.textContent = act;
+  undo.hidden = !act;
+  undo.onclick = () => { end(); onclick(); };
   $('toast').classList.add('on');
   clearTimeout(toastEnds);
-  toastEnds = setTimeout(() => $('toast').classList.remove('on'), 5000);
+  toastEnds = setTimeout(end, act ? 10000 : 5000);
 }
 async function dropPhotos({ photos, at }) {
   await refresh();
@@ -964,7 +1008,14 @@ async function dropPhotos({ photos, at }) {
 listen('dragging', ({ payload }) => drag(payload));
 listen('dragged', ({ payload }) => aim(payload));
 listen('photos-dropped', ({ payload }) => dropPhotos(payload));
-listen('settings', ({ payload }) => { settings = payload; showSettings(); });
+listen('already', async ({ payload: ids }) => {
+  await refresh();
+  const card = view.cards.find((one) => one.id === ids[0]);
+  if (!card) return;
+  choose(card.id);
+  toast(ids.length > 1 ? `${ids.length} of these videos are already in the list.` : `${card.name} is already in the list.`);
+});
+listen('settings', ({ payload }) => { settings = payload; folderBad(''); showSettings(); });
 listen('changed', refresh);
 window.__TAURI__.app.getVersion().then((version) => { $('version').textContent = `Version ${version}`; });
 invoke('settings').then((saved) => { settings = saved; showSettings(); });

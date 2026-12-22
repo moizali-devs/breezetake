@@ -2,6 +2,20 @@
 
 Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha.
 
+## 0.3.1, 22 December 2026
+
+- Words you corrected and photos you placed stay when you stop a video or make it again, also with other cuts. Closing the app in the middle of that asks first.
+- After a video is ready, a new title, look, photo or word shows in the window at once, and Make again says that it is needed.
+- A folder that cannot be saved to is noticed before the work starts, and the setting for it opens.
+- A removed video can be put back with Undo.
+- Stopping Make again brings back the finished video and Show in Finder.
+- The preview uses the same places for the title and captions as the export.
+- A title that mixes Arabic or Hebrew with English has the same order in the preview as in the export.
+- An original that is deleted while it is worked on, and a video that is already in the list, are said plainly.
+- What a crash leaves in your folder is deleted at the next start.
+- Stronger colours for the focus ring, the cut marks and switches that are off.
+- Mac: Command and Backspace delete text while you type. Command and W close the window. The question before quitting has the safe answer on Return.
+
 ## 0.3.0, 22 December 2026
 
 - New name: Breezetake, called Talking Cut before. Your settings and the downloaded speech tools are taken over.

@@ -27,8 +27,8 @@ Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, w
 | **Places the title** | Centred near the top, broken into even lines, and moved up when it would cover a face. It stays on or fades after 5 seconds. |
 | **Pops up photos** | Drop photos on a video, then click the word where each one appears. JPG, PNG with transparency, HEIC and WebP. |
 | **Keeps the quality** | Same width, height and frame rate, encoded at the engine's highest quality setting. |
-| **Shows it first** | The preview plays your video with the title, captions and photos where they will be, and skips the pauses once they are found. |
-| **Lets you fix words** | Click a word to correct it or hide it. A list of names gets spelled your way. |
+| **Shows it first** | The preview plays your video with the title, captions and photos where they will be, and skips the pauses once they are found. Change something after it is done and you see that too. |
+| **Lets you fix words** | Click a word to correct it or hide it. A list of names gets spelled your way. Corrections stay when you make the video again. |
 | **Takes several at once** | Drop a whole batch. Each video has its own title, and one that fails does not stop the others. |
 
 It never changes your original videos and photos.
@@ -56,7 +56,7 @@ It never changes your original videos and photos.
 
 **With photos,** drop them on the video before or after step 2. Once the pauses are cut, what you said shows beside the video. Click a word for each photo and see it there, choose how long it stays (3 seconds unless you change it), then press **Finish the video**. A video without photos never stops for this.
 
-On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, and the space bar plays.
+On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, `⌘⌫` takes a video off the list, with Undo, and the space bar plays.
 
 <details>
 <summary><b>The rules for photos</b></summary>
@@ -88,10 +88,11 @@ The first start downloads about 1.3 GB of speech recognition files. After that t
 flowchart LR
   A[Your video] --> B[Recognise<br>the speech]
   B --> C[Cut the<br>pauses]
-  C --> D{Photos, or<br>check first?}
+  C --> I[Find<br>the face]
+  I --> D{Photos, or<br>check first?}
   D -- yes --> E[You click<br>the words]
   D -- no --> F
-  E --> F[Find the face,<br>lay out the text]
+  E --> F[Lay out<br>the text]
   F --> G[Draw and<br>export]
   G --> H[New video,<br>same size]
 ```
@@ -109,7 +110,7 @@ The window decides nothing about video. It starts the engine as a separate proce
 
 ## Tested
 
-What was measured for version 0.3.0, on real phone clips and on made-up ones. Rows marked with an older version were measured then and not again:
+What was measured for version 0.3.1, on real phone clips and on made-up ones. Rows marked with an older version were measured then and not again:
 
 | | |
 |---|---|
@@ -117,8 +118,8 @@ What was measured for version 0.3.0, on real phone clips and on made-up ones. Ro
 | **Size and rate** | 1080 × 1920 at 30 fps and 2160 × 3840 at 60 fps came out exactly as they went in |
 | **Sound and picture** | Sound offset 0 ms, picture within one frame, checked at 21 cuts (0.1.0) |
 | **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card (0.2.0) |
-| **Same as before** | Five exports, with all three looks and both cut styles, match 0.2.0 byte for byte |
-| **Preview** | Title and captions sit within 4 pixels of the export on a 1080 wide picture, in all three looks, upright and wide |
+| **Same as before** | Five exports, with all three looks and both cut styles, match 0.2.0 and 0.3.0 byte for byte |
+| **Preview** | Once the pauses are cut, title and captions sit within 4 pixels of the export on a 1080 wide picture: the three clips in all three looks, four moments each |
 | **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC |
 | **Stop** | Work ends in under half a second, and no half-made file is left behind |
 | **Photos** | Landscape, portrait, very tall, very wide, 108 megapixels, transparent, turned by EXIF and HEIC; on the first word, the last word and two words in a row (0.2.0) |

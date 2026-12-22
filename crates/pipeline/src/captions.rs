@@ -1,5 +1,5 @@
 //! Splits the speech into captions: short, broken where a speaker would pause, and long enough on screen to read.
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::Word;
 use crate::look::{self, CaptionLook};
@@ -21,7 +21,7 @@ pub struct Caption {
 }
 
 /// The words as captions show them: with the person's corrections, by word number. An empty correction hides its word.
-pub fn corrected(words: &[Word], fixes: &HashMap<usize, String>) -> Vec<Word> {
+pub fn corrected(words: &[Word], fixes: &BTreeMap<usize, String>) -> Vec<Word> {
     let mut out = Vec::new();
     for (i, word) in words.iter().enumerate() {
         let text = fixes.get(&i).unwrap_or(&word.text).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn corrections_replace_and_hide_words() {
         let words = speech("a garage quick scheme", 200_000);
-        let fixes = HashMap::from([(1, " get  rich ".to_owned()), (3, String::new())]);
+        let fixes = BTreeMap::from([(1, " get  rich ".to_owned()), (3, String::new())]);
         let shown: Vec<_> = corrected(&words, &fixes).into_iter().map(|w| w.text).collect();
         assert_eq!(shown, ["a", "get rich", "quick"]);
         assert!(split(&[], look::captions(Look::Classic), &[], 0).is_empty());

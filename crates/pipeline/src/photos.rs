@@ -1,8 +1,6 @@
 //! Photos that pop up over the video: which files count, when each is on screen, and which word it belongs to.
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use crate::Word;
 
 pub const TYPES: [&str; 6] = ["jpg", "jpeg", "png", "heic", "heif", "webp"];
@@ -15,20 +13,56 @@ pub fn is_photo(path: &Path) -> bool {
     path.extension().is_some_and(|e| TYPES.iter().any(|t| e.eq_ignore_ascii_case(t)))
 }
 
-/// The spoken word a photo appears on. The word's own text is kept beside its number, as recognised before any
-/// correction, so the photo finds it again when the video is made again with other cuts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A word a photo appears on or that was corrected: when it is said in the original, and its text as recognised, so it
+/// is found again when the video is made again with other cuts.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
-    pub word: usize,
-    pub text: String,
+    source_us: i64,
+    text: String,
 }
 
+/// The same word is recognised at the same moment each time. Farther away it is another one that sounds the same.
+const NEAR_US: i64 = 700_000;
+
 impl Anchor {
-    /// The word's number in `words`: the same one, or else the nearest that reads the same.
-    pub fn find(&self, words: &[Word]) -> Option<usize> {
-        let same = |at: &usize| words[*at].text == self.text;
-        (0..words.len()).filter(same).min_by_key(|at| at.abs_diff(self.word))
+    /// `kept` are the stretches of the original that stay: where each starts and how long it is.
+    pub fn new(word: usize, words: &[Word], kept: &[(i64, i64)]) -> Option<Self> {
+        let word = words.get(word)?;
+        Some(Self { source_us: in_source(word.start_us, kept), text: letters(&word.text) })
     }
+
+    /// The word's number in `words`, if it is still there.
+    pub fn find(&self, words: &[Word], kept: &[(i64, i64)]) -> Option<usize> {
+        self.nearest(words, kept, |word| letters(&word.text) == self.text)
+    }
+
+    /// As [`find`](Self::find), or else the word said at that moment: a photo belongs to the moment.
+    pub fn find_near(&self, words: &[Word], kept: &[(i64, i64)]) -> Option<usize> {
+        self.find(words, kept).or_else(|| self.nearest(words, kept, |_| true))
+    }
+
+    fn nearest(&self, words: &[Word], kept: &[(i64, i64)], fits: impl Fn(&Word) -> bool) -> Option<usize> {
+        let far = |word: &Word| (in_source(word.start_us, kept) - self.source_us).abs();
+        let near = words.iter().enumerate().filter(|(_, word)| fits(word) && far(word) <= NEAR_US);
+        near.min_by_key(|(_, word)| far(word)).map(|(at, _)| at)
+    }
+}
+
+/// Capitals and punctuation may change with the list of names.
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Where a time of the cut video is in the original.
+fn in_source(at: i64, kept: &[(i64, i64)]) -> i64 {
+    let mut before = 0;
+    for (from, long) in kept {
+        if at < before + long {
+            return from + at - before;
+        }
+        before += long;
+    }
+    kept.last().map_or(at, |(from, long)| from + long + at - before)
 }
 
 /// A photo as the finished video needs it.
@@ -108,8 +142,25 @@ mod tests {
         let words: Vec<Word> = ["buy", "this", "cream", "or", "this", "one"]
             .map(|text| Word { text: text.into(), start_us: 0, end_us: 0, sure: 1.0 })
             .into();
-        let at = |word: usize, text: &str| Anchor { word, text: text.into() }.find(&words);
-        assert_eq!((at(4, "this"), at(5, "this"), at(0, "this"), at(2, "gone")), (Some(4), Some(4), Some(1), None));
+        let said = |starts: [i64; 6]| -> Vec<Word> {
+            words.iter().zip(starts).map(|(word, at)| Word { start_us: at * S / 10, ..word.clone() }).collect()
+        };
+        // The original has words at 0, 1, 2, 7, 8 and 9 s; the pause in it is cut to 1 s, then to 0.2 s.
+        let natural = (said([0, 10, 20, 40, 50, 60]), vec![(0, 3 * S), (6 * S, 4 * S)]);
+        let tight = (said([0, 10, 20, 24, 34, 44]), vec![(0, 2_200_000), (6_800_000, 3 * S)]);
+        for word in 0..6 {
+            let anchor = Anchor::new(word, &natural.0, &natural.1).unwrap();
+            assert_eq!(anchor.find(&tight.0, &tight.1), Some(word));
+        }
+        // Another word is heard there: a correction does not fit it, a photo still belongs to the moment. When nothing
+        // is said there any more, neither has a word.
+        let anchor = Anchor::new(4, &natural.0, &natural.1).unwrap();
+        let mut other = tight.0.clone();
+        other[4].text = "that".into();
+        assert_eq!((anchor.find(&other, &tight.1), anchor.find_near(&other, &tight.1)), (None, Some(4)));
+        other.remove(4);
+        assert_eq!(anchor.find_near(&other, &tight.1), None);
+        assert_eq!(Anchor::new(6, &natural.0, &natural.1), None);
     }
 
     #[test]

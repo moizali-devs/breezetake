@@ -1,6 +1,6 @@
 //! What the window draws over a video before it is made. The text, its size and its place come from the same functions
 //! that lay out the finished video, so the two look alike.
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
@@ -59,7 +59,7 @@ pub fn preview(
     title: &str,
     settings: &Settings,
     faces: &[Face],
-    words: Option<(&Prepared, &HashMap<usize, String>)>,
+    words: Option<(&Prepared, &BTreeMap<usize, String>)>,
     wanted: &[Wanted],
 ) -> Preview {
     let look = settings.look;
@@ -138,9 +138,15 @@ mod tests {
         let words: Vec<Word> = (0..12)
             .map(|i| Word { text: format!("word{i}"), start_us: i * 500_000, end_us: i * 500_000 + 450_000, sure: 1.0 })
             .collect();
-        let prepared = Prepared { clip: Clip::default(), words, duration_us: 6_000_000, kept: vec![(0, 6_000_000)] };
+        let prepared = Prepared {
+            clip: Clip::default(),
+            words,
+            duration_us: 6_000_000,
+            kept: vec![(0, 6_000_000)],
+            faces: Vec::new(),
+        };
         let settings = Settings { title_fades: true, ..Default::default() };
-        let fixes = HashMap::from([(0, "Hello".to_owned())]);
+        let fixes = BTreeMap::from([(0, "Hello".to_owned())]);
         let face = Face { top: 0.4, bottom: 0.6 };
         let wanted = [(7, 4, 3, (3000, 4000)), (8, 2, 3, (4000, 3000))];
         let shown = preview(PHONE, "Three things", &settings, &[face; 20], Some((&prepared, &fixes)), &wanted);

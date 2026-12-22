@@ -4,22 +4,21 @@
 #[cfg(feature = "engine")]
 mod engine;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use breezetake_pipeline::engine::EngineConfig;
-use breezetake_pipeline::photos;
 use breezetake_pipeline::preview::Preview;
-use breezetake_pipeline::queue::{PhotoStatus, Queue, Status, View};
+use breezetake_pipeline::queue::{PhotoStatus, Queue, Status, Unfinished, View};
 use breezetake_pipeline::settings::Settings;
+use breezetake_pipeline::{errors, files, photos};
 use serde_json::{Value, json};
 use tauri::{
     AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, RunEvent, State,
     WebviewWindow, Window, WindowEvent,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 struct App {
@@ -28,11 +27,25 @@ struct App {
     settings_file: PathBuf,
 }
 
+impl App {
+    fn options(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    /// Adds videos. The page says which of them were in the list already.
+    fn add(&self, handle: &AppHandle, videos: Vec<PathBuf>) {
+        let here = self.queue.add(videos);
+        if !here.is_empty() {
+            let _ = handle.emit("already", here);
+        }
+    }
+}
+
 const VIDEOS: [&str; 8] = ["mov", "mp4", "m4v", "mkv", "webm", "avi", "mts", "3gp"];
 
 #[tauri::command]
 fn view(app: State<App>) -> View {
-    app.queue.view()
+    app.queue.view(&app.options())
 }
 
 #[tauri::command]
@@ -42,9 +55,8 @@ fn picture(app: State<App>, id: u64) -> Option<String> {
 
 /// What to draw over the video while it is not made yet.
 #[tauri::command]
-fn preview(app: State<App>, id: u64, fixes: HashMap<usize, String>) -> Option<Preview> {
-    let settings = app.settings.lock().unwrap().clone();
-    app.queue.preview(id, &settings, &fixes)
+fn preview(app: State<App>, id: u64) -> Option<Preview> {
+    app.queue.preview(id, &app.options())
 }
 
 #[tauri::command]
@@ -102,10 +114,14 @@ fn set_title(app: State<App>, id: u64, title: String) {
     app.queue.set_title(id, title);
 }
 
-#[tauri::command]
-fn start(app: State<App>, id: Option<u64>) {
-    let settings = app.settings.lock().unwrap().clone();
+/// Starts one video or every one that is ready, unless finished videos cannot be saved: then it says why. Not on the
+/// window's own thread, because a folder on a network can take a while to answer.
+#[tauri::command(async)]
+fn start(app: State<App>, id: Option<u64>) -> Result<(), String> {
+    let settings = app.options();
+    files::can_save(&settings.folder).map_err(|error| errors::plain(&error))?;
     app.queue.start(id, &settings);
+    Ok(())
 }
 
 #[tauri::command]
@@ -118,6 +134,12 @@ fn remove(app: State<App>, id: u64) {
     app.queue.remove(id);
 }
 
+/// Puts a video back that was just removed. False when it is too late.
+#[tauri::command]
+fn restore(app: State<App>, id: u64) -> bool {
+    app.queue.restore(id)
+}
+
 #[tauri::command]
 fn retry_setup(app: State<App>) {
     app.queue.retry_setup();
@@ -128,9 +150,21 @@ fn words(app: State<App>, id: u64) -> Value {
     json!(app.queue.words(id))
 }
 
+/// Changes a word in the captions; without `text` it is as it was heard.
 #[tauri::command]
-fn words_checked(app: State<App>, id: u64, fixes: HashMap<usize, String>) {
-    app.queue.words_checked(id, fixes);
+fn fix_word(app: State<App>, id: u64, word: usize, text: Option<String>) {
+    app.queue.fix_word(id, word, text);
+}
+
+#[tauri::command]
+fn words_checked(app: State<App>, id: u64) {
+    app.queue.words_checked(id);
+}
+
+/// The person was asked and wants to quit.
+#[tauri::command]
+fn quit(handle: AppHandle) {
+    handle.exit(0);
 }
 
 #[tauri::command]
@@ -154,7 +188,7 @@ fn pick_videos(handle: AppHandle) {
     let picked = handle.clone();
     handle.dialog().file().add_filter("Videos", &VIDEOS).set_title("Choose videos").pick_files(move |files| {
         let paths = files.into_iter().flatten().filter_map(|file| file.into_path().ok()).collect();
-        picked.state::<App>().queue.add(paths);
+        picked.state::<App>().add(&picked, paths);
     });
 }
 
@@ -204,14 +238,13 @@ fn press_start(handle: &AppHandle, title: &str, photos: Vec<PathBuf>) {
     let app = handle.state::<App>();
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        let cards = app.queue.view().cards;
+        let cards = app.queue.view(&app.options()).cards;
         if !cards.is_empty() && cards.iter().all(|card| card.status != Status::Opening) {
             cards.iter().for_each(|card| app.queue.set_title(card.id, title.to_owned()));
             let first = cards[0].id;
             let placing = !photos.is_empty();
             app.queue.add_photos(first, photos);
-            let settings = app.settings.lock().unwrap().clone();
-            app.queue.start(None, &settings);
+            app.queue.start(None, &app.options());
             if placing {
                 place_evenly(&app.queue, first);
             }
@@ -223,7 +256,7 @@ fn press_start(handle: &AppHandle, title: &str, photos: Vec<PathBuf>) {
 fn place_evenly(queue: &Queue, id: u64) {
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        let Some(card) = queue.view().cards.into_iter().find(|card| card.id == id) else { return };
+        let Some(card) = queue.view(&Settings::default()).cards.into_iter().find(|card| card.id == id) else { return };
         let opening = card.photos.iter().any(|photo| photo.status == PhotoStatus::Opening);
         match card.status {
             Status::Checking if !opening => {
@@ -231,7 +264,7 @@ fn place_evenly(queue: &Queue, id: u64) {
                 for (i, photo) in card.photos.iter().enumerate() {
                     queue.place_photo(id, photo.id, Some(words * i / card.photos.len()), photo.seconds);
                 }
-                return queue.words_checked(id, HashMap::new());
+                return queue.words_checked(id);
             }
             Status::Done | Status::Failed | Status::Unusable => return,
             _ => {}
@@ -289,7 +322,10 @@ fn menus(handle: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         .item(&item("make", "Make Video", "Cmd+Return")?)
         .item(&item("reveal", "Show in Finder", "Cmd+Shift+R")?)
         .separator()
-        .item(&item("remove", "Remove Video from List", "Cmd+Backspace")?)
+        // Its keys, Cmd and Backspace, are the page's: in a text field they delete text.
+        .item(&item("remove", "Remove Video from List", "")?)
+        .separator()
+        .close_window()
         .build()?;
     let edit =
         SubmenuBuilder::new(handle, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
@@ -381,26 +417,21 @@ fn main() {
                 let videos: Vec<_> = paths.iter().filter(|path| !photos::is_photo(path)).cloned().collect();
                 let _ = window.emit("dragging", ());
                 if !videos.is_empty() {
-                    window.state::<App>().queue.add(videos);
+                    window.state::<App>().add(window.app_handle(), videos);
                 }
                 // Which card they fell on is for the page to say.
                 if !dragged.photos.is_empty() {
                     let _ = window.emit("photos-dropped", dragged);
                 }
             }
-            WindowEvent::CloseRequested { api, .. } if window.state::<App>().queue.busy() => {
-                api.prevent_close();
-                let handle = window.app_handle().clone();
-                window
-                    .dialog()
-                    .message("A video is still being made. If you quit now, it stops. Your original videos are safe.")
-                    .title("Quit Breezetake?")
-                    .buttons(MessageDialogButtons::OkCancelCustom("Quit".into(), "Keep going".into()))
-                    .show(move |quit| {
-                        if quit {
-                            handle.exit(0);
-                        }
-                    });
+            WindowEvent::CloseRequested { api, .. } => {
+                // The page asks, with staying as the answer that Return and Esc give.
+                if let Some(unfinished) = window.state::<App>().queue.unfinished() {
+                    api.prevent_close();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    let _ = window.emit("quit", unfinished == Unfinished::Words);
+                }
             }
             _ => {}
         })
@@ -420,9 +451,12 @@ fn main() {
             start,
             cancel,
             remove,
+            restore,
             retry_setup,
             words,
+            fix_word,
             words_checked,
+            quit,
             settings,
             save_settings,
             pick_videos,

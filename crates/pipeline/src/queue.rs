@@ -1,5 +1,5 @@
 //! The videos in the window: one is worked on at a time, the others wait.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -12,8 +12,9 @@ use crate::look::{Canvas, Face};
 use crate::photos::{self, Anchor, Placed};
 use crate::preview::{self, Preview};
 use crate::settings::Settings;
+use crate::settings::{Cuts, Look};
 use crate::stages::{self, Clip, Job, Prepared};
-use crate::{Word, errors, models};
+use crate::{Word, errors, files, models};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,6 +76,20 @@ pub struct Card {
     /// The loudness and the face were looked at, for a closer preview.
     pub studied: bool,
     pub photos: Vec<PhotoCard>,
+    /// The changed words by number, empty for one to leave out. They stay when the video is stopped or made again.
+    pub fixes: BTreeMap<usize, String>,
+    /// How many changes from before fit no word any more. They are not used.
+    pub lost: usize,
+    /// The person is done with it and it is being drawn, so its photos stay as they are.
+    pub drawing: bool,
+    /// How often it was finished.
+    pub made: u32,
+    /// The finished video is not what it would be now: the title, an option, a word or a photo is different.
+    pub changed: bool,
+    /// Its pauses would be cut anew for that, so it cannot be shown before.
+    pub recut: bool,
+    /// It failed because of the folder finished videos go to.
+    pub bad_folder: bool,
 }
 
 /// What the window does not need to know about a photo.
@@ -98,16 +113,121 @@ struct Entry {
     sound: Vec<f32>,
     faces: Vec<Face>,
     prepared: Option<Prepared>,
-    /// The checked words; set once the person is done with them.
-    fixes: Option<HashMap<usize, String>>,
+    /// The changed words, each with the place it belongs to.
+    fixes: Vec<(Anchor, String)>,
+    /// The words are to be checked, or photos to be placed, before it is drawn.
+    asks: bool,
+    /// The person is done with that.
+    checked: bool,
     /// The options when the video was started, so changing one later does not mix two looks.
     settings: Option<Settings>,
+    /// The last finished video.
+    made: Option<Made>,
+    /// Taken off the list, but it can still be put back.
+    gone: bool,
+    /// Start it again as soon as it has stopped.
+    restart: bool,
+}
+
+/// A finished video: how it was cut and what went into it.
+#[derive(Clone)]
+struct Made {
+    prepared: Prepared,
+    recipe: Recipe,
+}
+
+/// Everything that makes one finished video different from another of the same original.
+#[derive(Clone, Debug, PartialEq)]
+struct Recipe {
+    title: String,
+    fades: bool,
+    look: Look,
+    cuts: Cuts,
+    names: Vec<String>,
+    photos: Vec<(u64, Option<usize>, u32)>,
+    fixes: BTreeMap<usize, String>,
 }
 
 impl Entry {
     /// The person is done with this video and it is being drawn, so its photos stay as they are.
     fn drawing(&self) -> bool {
-        self.prepared.is_some() && matches!(self.card.status, Status::Waiting | Status::Working)
+        self.prepared.is_some() && !self.asks && matches!(self.card.status, Status::Waiting | Status::Working)
+    }
+
+    fn recipe(&self, settings: &Settings) -> Recipe {
+        let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let title = self.card.title.lines().map(words).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+        let photos = self.card.photos.iter().filter(|photo| photo.status != PhotoStatus::Unusable);
+        Recipe {
+            fades: settings.title_fades && !title.is_empty() && self.card.cut_us.is_none_or(|long| long > 5_000_000),
+            title,
+            look: settings.look,
+            cuts: settings.cuts,
+            names: settings.words.clone(),
+            photos: photos.map(|photo| (photo.id, photo.word, photo.seconds)).collect(),
+            fixes: self.card.fixes.clone(),
+        }
+    }
+
+    /// Waits for its turn with these options. What the person corrected and placed stays, as does the last finished
+    /// video.
+    fn begin(&mut self, settings: &Settings) {
+        self.card.status = Status::Waiting;
+        self.card.error = None;
+        self.card.bad_folder = false;
+        self.card.cut_us = None;
+        self.card.kept.clear();
+        self.card.progress = 0.0;
+        self.card.stage.clear();
+        self.cancel = Arc::default();
+        self.prepared = None;
+        self.asks = false;
+        self.checked = false;
+        self.restart = false;
+        self.settings = Some(settings.clone());
+        // The words are looked up again in the new cut.
+        self.settle();
+    }
+
+    /// Starts once more with the options it had.
+    fn again(&mut self) {
+        let settings = self.settings.clone().unwrap_or_default();
+        self.begin(&settings);
+    }
+
+    /// Stopped by the person: as it was before it was started.
+    fn stopped(&mut self) {
+        let made = self.made.as_ref().map(|made| made.prepared.clone());
+        self.card.status = if made.is_some() { Status::Done } else { Status::Ready };
+        self.card.progress = if made.is_some() { 1.0 } else { 0.0 };
+        self.card.stage.clear();
+        self.asks = false;
+        self.take(made);
+    }
+
+    fn take(&mut self, prepared: Option<Prepared>) {
+        self.card.cut_us = prepared.as_ref().map(|prepared| prepared.duration_us);
+        self.card.kept = prepared.as_ref().map(|prepared| prepared.kept.clone()).unwrap_or_default();
+        self.prepared = prepared;
+        self.settle();
+    }
+
+    /// Finds the words that were changed and those with a photo in the words there are now.
+    fn settle(&mut self) {
+        self.card.fixes.clear();
+        self.card.lost = 0;
+        self.card.photos.iter_mut().for_each(|photo| photo.word = None);
+        let Some(prepared) = &self.prepared else { return };
+        for (anchor, text) in &self.fixes {
+            match anchor.find(&prepared.words, &prepared.kept) {
+                Some(word) => drop(self.card.fixes.insert(word, text.clone())),
+                None => self.card.lost += 1,
+            }
+        }
+        for card in self.card.photos.iter_mut().filter(|card| card.status != PhotoStatus::Unusable) {
+            let anchor = self.photos.get(&card.id).and_then(|photo| photo.anchor.as_ref());
+            card.word = anchor.and_then(|anchor| anchor.find_near(&prepared.words, &prepared.kept));
+        }
     }
 }
 
@@ -221,6 +341,8 @@ impl Queue {
         let _ = std::fs::create_dir_all(&work);
         let alone = std::fs::File::create(work.join("open.lock")).ok().filter(|lock| lock.try_lock().is_ok());
         if alone.is_some() {
+            // After a crash the unfinished video is still beside the finished ones.
+            files::clear_parts(&work);
             clear(&work);
         }
         let ready = models::installed(&engine);
@@ -248,9 +370,20 @@ impl Queue {
         Self { shared, next: AtomicU64::new(1), alone }
     }
 
-    pub fn view(&self) -> View {
+    /// `settings` are the options of the window.
+    pub fn view(&self, settings: &Settings) -> View {
         let state = self.shared.lock();
-        View { setup: state.setup.clone(), cards: state.entries.iter().map(|e| e.card.clone()).collect() }
+        let card = |entry: &Entry| {
+            let now = entry.recipe(settings);
+            let made = entry.made.as_ref().filter(|_| entry.card.status == Status::Done).map(|made| &made.recipe);
+            Card {
+                drawing: entry.drawing(),
+                changed: made.is_some_and(|made| *made != now),
+                recut: made.is_some_and(|made| made.cuts != now.cuts || made.names != now.names),
+                ..entry.card.clone()
+            }
+        };
+        View { setup: state.setup.clone(), cards: state.entries.iter().filter(|e| !e.gone).map(card).collect() }
     }
 
     pub fn picture(&self, id: u64) -> Option<String> {
@@ -269,11 +402,14 @@ impl Queue {
         std::thread::spawn(move || shared.setup());
     }
 
-    /// Adds dropped files. One that is already here and not finished yet is not added twice.
-    pub fn add(&self, paths: Vec<PathBuf>) {
+    /// Adds dropped files. One that is already here and not finished yet is not added twice; those are returned.
+    pub fn add(&self, paths: Vec<PathBuf>) -> Vec<u64> {
+        let mut here = Vec::new();
         for source in paths {
             let mut state = self.shared.lock();
-            if state.entries.iter().any(|e| e.source == source && e.card.status != Status::Done) {
+            let same = |e: &&Entry| !e.gone && e.source == source && e.card.status != Status::Done;
+            if let Some(entry) = state.entries.iter().find(same) {
+                here.push(entry.card.id);
                 continue;
             }
             state.entries.push(Entry {
@@ -292,6 +428,13 @@ impl Queue {
                     kept: Vec::new(),
                     studied: false,
                     photos: Vec::new(),
+                    fixes: BTreeMap::new(),
+                    lost: 0,
+                    drawing: false,
+                    made: 0,
+                    changed: false,
+                    recut: false,
+                    bad_folder: false,
                 },
                 photos: HashMap::new(),
                 source,
@@ -301,12 +444,18 @@ impl Queue {
                 sound: Vec::new(),
                 faces: Vec::new(),
                 prepared: None,
-                fixes: None,
+                fixes: Vec::new(),
+                asks: false,
+                checked: false,
                 settings: None,
+                made: None,
+                gone: false,
+                restart: false,
             });
         }
         self.shared.wake.notify_all();
         (self.shared.notify)();
+        here
     }
 
     /// Adds photos to a video. Files of other kinds are left out. Returns false when it is too late for this video.
@@ -364,11 +513,28 @@ impl Queue {
             if entry.card.status != Status::Checking {
                 return;
             }
-            let said = word.and_then(|at| Some((at, entry.prepared.as_ref()?.words.get(at)?)));
-            card.word = said.map(|(at, _)| at);
+            let anchor = word.and_then(|at| {
+                let prepared = entry.prepared.as_ref()?;
+                Anchor::new(at, &prepared.words, &prepared.kept)
+            });
+            card.word = word.filter(|_| anchor.is_some());
             if let Some(photo) = entry.photos.get_mut(&photo) {
-                photo.anchor = said.map(|(word, said)| Anchor { word, text: said.text.clone() });
+                photo.anchor = anchor;
             }
+        });
+    }
+
+    /// Changes a word in the captions, to nothing for one to leave out; `None` gives it back as it was heard. Only
+    /// while the words are shown.
+    pub fn fix_word(&self, id: u64, word: usize, text: Option<String>) {
+        self.shared.change(id, |entry| {
+            let Some(prepared) = entry.prepared.as_ref().filter(|_| entry.card.status == Status::Checking) else {
+                return;
+            };
+            let Some(anchor) = Anchor::new(word, &prepared.words, &prepared.kept) else { return };
+            entry.fixes.retain(|(old, _)| old.find(&prepared.words, &prepared.kept) != Some(word));
+            entry.fixes.extend(text.map(|text| (anchor, text)));
+            entry.settle();
         });
     }
 
@@ -390,20 +556,8 @@ impl Queue {
                     }
                     None => entry.card.status == Status::Ready,
                 };
-                if startable {
-                    entry.card.status = Status::Waiting;
-                    entry.card.error = None;
-                    entry.card.output = None;
-                    entry.card.cut_us = None;
-                    entry.card.kept.clear();
-                    entry.card.progress = 0.0;
-                    entry.card.stage.clear();
-                    entry.cancel = Arc::default();
-                    entry.prepared = None;
-                    entry.fixes = None;
-                    entry.settings = Some(settings.clone());
-                    // Their words are looked up again in the new cut.
-                    entry.card.photos.iter_mut().for_each(|photo| photo.word = None);
+                if startable && !entry.gone {
+                    entry.begin(settings);
                 }
             }
             state.setup.status == SetupStatus::Failed
@@ -415,35 +569,50 @@ impl Queue {
         (self.shared.notify)();
     }
 
-    /// Stops a video; it can be started again.
+    /// Stops a video; it can be started again, with the words and photos the person already did.
     pub fn cancel(&self, id: u64) {
         self.shared.change(id, |entry| {
             entry.cancel.store(true, Ordering::Relaxed);
             match entry.card.status {
-                Status::Waiting | Status::Checking => {
-                    entry.card.status = Status::Ready;
-                    entry.card.cut_us = None;
-                    entry.card.kept.clear();
-                    entry.prepared = None;
-                    entry.fixes = None;
-                }
+                Status::Waiting | Status::Checking => entry.stopped(),
                 Status::Working => entry.card.stage = "Stopping".into(),
                 _ => {}
             }
         });
     }
 
+    /// Takes a video off the list and stops it. For a while it can be put back with everything done to it.
     pub fn remove(&self, id: u64) {
-        {
-            let mut state = self.shared.lock();
-            if let Some(entry) = state.entries.iter().find(|e| e.card.id == id) {
-                entry.cancel.store(true, Ordering::Relaxed);
+        self.hide(id);
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(UNDO);
+            forget(&shared, id);
+        });
+    }
+
+    fn hide(&self, id: u64) {
+        self.shared.change(id, |entry| {
+            entry.gone = true;
+            // One the person already stopped does not start again when it is put back.
+            if entry.card.status == Status::Working && !entry.cancel.swap(true, Ordering::Relaxed) {
+                entry.restart = true;
             }
-            state.entries.retain(|e| e.card.id != id);
-        }
-        let _ = std::fs::remove_dir_all(self.shared.photo_folder(id));
-        self.shared.wake.notify_all();
-        (self.shared.notify)();
+        });
+    }
+
+    /// Puts a video back that was just removed. False when it is too late.
+    pub fn restore(&self, id: u64) -> bool {
+        let mut back = false;
+        self.shared.change(id, |entry| {
+            back = entry.gone;
+            entry.gone = false;
+            // One that is still stopping starts again when it has.
+            if entry.restart && entry.card.status != Status::Working {
+                entry.again();
+            }
+        });
+        back
     }
 
     pub fn words(&self, id: u64) -> Vec<Word> {
@@ -452,11 +621,12 @@ impl Queue {
         entry.and_then(|e| e.prepared.as_ref()).map(|p| p.words.clone()).unwrap_or_default()
     }
 
-    /// The person is done checking: `fixes` holds the changed words by number, empty for one to leave out.
-    pub fn words_checked(&self, id: u64, fixes: HashMap<usize, String>) {
+    /// The person is done with the words and the photos.
+    pub fn words_checked(&self, id: u64) {
         self.shared.change(id, |entry| {
             if entry.card.status == Status::Checking {
-                entry.fixes = Some(fixes);
+                entry.asks = false;
+                entry.checked = true;
                 entry.card.status = Status::Waiting;
             }
         });
@@ -473,13 +643,12 @@ impl Queue {
     }
 
     /// What to draw over the video. `settings` are the options of the window; a video that was started keeps its own.
-    pub fn preview(&self, id: u64, settings: &Settings, fixes: &HashMap<usize, String>) -> Option<Preview> {
+    pub fn preview(&self, id: u64, settings: &Settings) -> Option<Preview> {
         let state = self.shared.lock();
         let entry = state.entries.iter().find(|e| e.card.id == id)?;
         let clip = entry.card.clip.as_ref()?;
         let started = matches!(entry.card.status, Status::Waiting | Status::Working | Status::Checking);
         let settings = entry.settings.as_ref().filter(|_| started).unwrap_or(settings);
-        let fixes = entry.fixes.as_ref().unwrap_or(fixes);
         let wanted: Vec<_> = entry
             .card
             .photos
@@ -487,16 +656,26 @@ impl Queue {
             .filter_map(|photo| Some((photo.id, photo.word?, photo.seconds, photo.size?)))
             .collect();
         let canvas = Canvas { width: clip.width, height: clip.height };
-        let words = entry.prepared.as_ref().map(|prepared| (prepared, fixes));
-        Some(preview::preview(canvas, &entry.card.title, settings, &entry.faces, words, &wanted))
+        let words = entry.prepared.as_ref().map(|prepared| (prepared, &entry.card.fixes));
+        // Those of the cut video are the ones the finished video goes by.
+        let faces = entry.prepared.as_ref().filter(|p| !p.faces.is_empty()).map_or(&entry.faces, |p| &p.faces);
+        Some(preview::preview(canvas, &entry.card.title, settings, faces, words, &wanted))
     }
 
     pub fn output(&self, id: u64) -> Option<PathBuf> {
         self.shared.lock().entries.iter().find(|e| e.card.id == id)?.card.output.clone()
     }
 
-    pub fn busy(&self) -> bool {
-        self.shared.lock().entries.iter().any(|e| matches!(e.card.status, Status::Waiting | Status::Working))
+    /// What would be lost if the app closed now.
+    pub fn unfinished(&self) -> Option<Unfinished> {
+        let state = self.shared.lock();
+        let open = || state.entries.iter().filter(|e| !e.gone);
+        if open().any(|e| matches!(e.card.status, Status::Waiting | Status::Working)) {
+            return Some(Unfinished::Video);
+        }
+        let by_hand = |e: &Entry| !e.fixes.is_empty() || e.photos.values().any(|photo| photo.anchor.is_some());
+        let words = |e: &Entry| e.card.status == Status::Checking || (e.card.status != Status::Done && by_hand(e));
+        open().any(words).then_some(Unfinished::Words)
     }
 
     /// Stops everything and waits a moment for the engine to be gone, so no process or half a video is left behind.
@@ -519,6 +698,36 @@ impl Queue {
             clear(&self.shared.work);
         }
     }
+}
+
+/// How long a removed video can be put back. The window offers it for a little less.
+const UNDO: Duration = Duration::from_secs(12);
+
+/// Deletes what is left of a removed video, unless it was put back.
+fn forget(shared: &Shared, id: u64) {
+    let mut left = None;
+    shared.lock().entries.retain(|entry| {
+        let over = entry.card.id == id && entry.gone;
+        if over {
+            left = (entry.card.status != Status::Working).then(|| shared.job(entry, "video").folder);
+            entry.cancel.store(true, Ordering::Relaxed);
+        }
+        !over
+    });
+    if let Some(folder) = left {
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(shared.photo_folder(id));
+    }
+    shared.wake.notify_all();
+}
+
+/// What the person would lose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unfinished {
+    /// A video is being made.
+    Video,
+    /// Words were corrected or photos placed for a video that is not made yet.
+    Words,
 }
 
 /// Deletes job folders, also those a crash left behind. The log of problems stays.
@@ -565,7 +774,7 @@ fn open_photo(shared: &Shared, id: u64, photo: u64, original: &Path, job: &Job) 
 
 /// The next photo nobody has looked at yet: its video, its own number, the original and the job for it.
 fn unopened_photo(shared: &Shared, state: &State) -> Option<(u64, u64, PathBuf, Job)> {
-    state.entries.iter().find_map(|entry| {
+    state.entries.iter().filter(|e| !e.gone).find_map(|entry| {
         let card = entry.card.photos.iter().find(|photo| photo.status == PhotoStatus::Opening)?;
         let photo = entry.photos.get(&card.id)?;
         let mut job = shared.job(entry, "photo");
@@ -580,7 +789,7 @@ fn unopened_photo(shared: &Shared, state: &State) -> Option<(u64, u64, PathBuf, 
 /// nothing is being made. The face model has to be there.
 fn unstudied(shared: &Shared, state: &mut State) -> Option<(u64, Job)> {
     let is = |e: &Entry, status: &[Status]| status.contains(&e.card.status);
-    let busy = |e: &Entry| is(e, &[Status::Opening, Status::Waiting, Status::Working]);
+    let busy = |e: &Entry| !e.gone && is(e, &[Status::Opening, Status::Waiting, Status::Working]);
     if state.setup.status != SetupStatus::Ready {
         return None;
     }
@@ -589,7 +798,7 @@ fn unstudied(shared: &Shared, state: &mut State) -> Option<(u64, Job)> {
     } else {
         &[Status::Ready, Status::Checking, Status::Done]
     };
-    let entry = state.entries.iter_mut().find(|e| e.study && is(e, next))?;
+    let entry = state.entries.iter_mut().find(|e| e.study && !e.gone && is(e, next))?;
     entry.study = false;
     let mut job = shared.job(entry, "study");
     job.cancel = shared.stop_setup.clone();
@@ -632,7 +841,7 @@ fn open_all(shared: &Shared) {
                 if state.closing {
                     return;
                 }
-                if let Some(entry) = state.entries.iter().find(|e| e.card.status == Status::Opening) {
+                if let Some(entry) = state.entries.iter().find(|e| !e.gone && e.card.status == Status::Opening) {
                     break Some((entry.card.id, shared.job(entry, "look")));
                 }
                 next_photo = unopened_photo(shared, &state);
@@ -666,7 +875,7 @@ fn open_all(shared: &Shared) {
 
 fn work_all(shared: &Shared) {
     loop {
-        let (id, job, prepared, fixes, settings) = {
+        let (id, job, prepared, settings) = {
             let mut state = shared.lock();
             loop {
                 if state.closing {
@@ -677,8 +886,8 @@ fn work_all(shared: &Shared) {
                 let next = state
                     .entries
                     .iter_mut()
-                    .filter(|e| e.card.status == Status::Waiting)
-                    .min_by_key(|e| e.fixes.is_none());
+                    .filter(|e| !e.gone && e.card.status == Status::Waiting)
+                    .min_by_key(|e| !e.checked);
                 if let Some(entry) = next {
                     match setup {
                         SetupStatus::Ready => {
@@ -688,7 +897,6 @@ fn work_all(shared: &Shared) {
                                 entry.card.id,
                                 shared.job(entry, "video"),
                                 entry.prepared.clone(),
-                                entry.fixes.clone(),
                                 entry.settings.clone().unwrap_or_default(),
                             );
                         }
@@ -710,7 +918,7 @@ fn work_all(shared: &Shared) {
             }
         };
         (shared.notify)();
-        work(shared, id, &job, prepared, fixes, &settings);
+        work(shared, id, &job, prepared, &settings);
     }
 }
 
@@ -727,14 +935,7 @@ fn overall(stage: &str, done: f32) -> f32 {
     from + length * done.clamp(0.0, 1.0)
 }
 
-fn work(
-    shared: &Shared,
-    id: u64,
-    job: &Job,
-    prepared: Option<Prepared>,
-    fixes: Option<HashMap<usize, String>>,
-    settings: &Settings,
-) {
+fn work(shared: &Shared, id: u64, job: &Job, prepared: Option<Prepared>, settings: &Settings) {
     let mut last = (String::new(), -1.0_f32);
     let mut progress = |stage: &'static str, done: f32| {
         let whole = overall(stage, done);
@@ -754,31 +955,41 @@ fn work(
         let prepared = match prepared {
             Some(prepared) => prepared,
             None => {
-                let prepared = stages::prepare(job, settings, &mut progress)?;
-                let mut photos = false;
+                let mut prepared = stages::prepare(job, settings, &mut progress)?;
+                // The cuts are shown while the face is looked for.
                 shared.change(id, |entry| {
-                    entry.card.cut_us = Some(prepared.duration_us);
-                    entry.card.kept = prepared.kept.clone();
-                    entry.prepared = Some(prepared.clone());
-                    for card in entry.card.photos.iter_mut().filter(|card| card.status != PhotoStatus::Unusable) {
-                        photos = true;
-                        let anchor = entry.photos.get(&card.id).and_then(|photo| photo.anchor.as_ref());
-                        card.word = anchor.and_then(|anchor| anchor.find(&prepared.words));
-                    }
+                    // Photos need their words chosen, whatever the option says.
+                    let photo = entry.card.photos.iter().any(|card| card.status != PhotoStatus::Unusable);
+                    entry.asks = settings.check_words || photo;
+                    entry.take(Some(prepared.clone()));
                 });
-                // Photos need their words chosen, whatever the option says.
-                if settings.check_words || photos {
+                prepared.faces = stages::find_faces(job, &prepared, &mut progress)?;
+                let mut asks = false;
+                shared.change(id, |entry| {
+                    entry.prepared = Some(prepared.clone());
+                    asks = entry.asks;
+                });
+                if asks {
                     return Ok(None);
                 }
                 prepared
             }
         };
         // Read only now: the title can still be typed while the video is being listened to.
-        let chosen = shared.lock().entries.iter().find(|e| e.card.id == id).map(|e| (e.card.title.clone(), placed(e)));
-        let (title, photos) = chosen.ok_or(CANCELLED)?;
-        let fixes = fixes.unwrap_or_default();
-        stages::finish(job, &prepared, &fixes, &photos, &title, settings, &mut progress).map(Some)
+        let chosen = shared.lock().entries.iter().find(|e| e.card.id == id).map(|e| {
+            (e.card.title.clone(), placed(e), Made { recipe: e.recipe(settings), prepared: prepared.clone() })
+        });
+        let (title, photos, made) = chosen.ok_or(CANCELLED)?;
+        let output = stages::finish(job, &prepared, &made.recipe.fixes, &photos, &title, settings, &mut progress)?;
+        Ok(Some((output, made)))
     })();
+    // Whatever the engine says, that is why.
+    let result =
+        result.map_err(
+            |error| {
+                if error != CANCELLED && !job.source.is_file() { format!("FILE_GONE: {error}") } else { error }
+            },
+        );
     let checks = matches!(result, Ok(None)) && !job.cancel.load(Ordering::Relaxed);
     if !checks {
         if let Err(error) = &result
@@ -793,28 +1004,30 @@ fn work(
         entry.card.stage.clear();
         match result {
             Ok(None) if checks => entry.card.status = Status::Checking,
-            Ok(Some(output)) => {
+            Ok(Some((output, made))) => {
                 entry.card.status = Status::Done;
                 entry.card.progress = 1.0;
                 entry.card.output = Some(output);
-                entry.prepared = None;
+                entry.card.made += 1;
+                entry.made = Some(made);
+                entry.restart = false;
             }
-            // Stopped by the person: ready to start again.
-            Ok(None) => entry.card.status = Status::Ready,
-            Err(error) if error == CANCELLED || entry.cancel.load(Ordering::Relaxed) => {
-                entry.card.status = Status::Ready;
-                entry.card.cut_us = None;
-                entry.card.kept.clear();
-            }
+            Ok(None) => entry.stopped(),
+            Err(error) if error == CANCELLED || entry.cancel.load(Ordering::Relaxed) => entry.stopped(),
             Err(error) => {
                 entry.card.status = Status::Failed;
+                entry.card.bad_folder = error.starts_with("OUTPUT_FOLDER");
                 entry.card.error = Some(errors::plain(&error));
             }
         }
-        if entry.card.status == Status::Ready {
-            entry.card.progress = 0.0;
+        // It was removed and put back while it stopped.
+        if entry.restart && !entry.gone {
+            entry.again();
         }
     });
+    if !shared.lock().entries.iter().any(|e| e.card.id == id) {
+        let _ = std::fs::remove_dir_all(shared.photo_folder(id));
+    }
     // Removed from the window, or stopped, while its words waited to be checked: its folder is not needed.
     if !shared.lock().entries.iter().any(|e| e.card.id == id && e.card.status == Status::Checking) {
         let _ = std::fs::remove_dir_all(&job.folder);
@@ -835,5 +1048,167 @@ fn keep_log(shared: &Shared, job: &Job) {
     if let Ok(log) = std::fs::read_to_string(job.folder.join("engine.log")) {
         let tail: Vec<&str> = log.lines().rev().take(20).collect();
         shared.log(&tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: i64 = 1_000_000;
+
+    /// A queue without its threads, with one video that is ready.
+    fn queue() -> Queue {
+        let work = std::env::temp_dir().join(format!("breezetake-queue-{}", std::process::id()));
+        let shared = Shared {
+            engine: EngineConfig { exe: PathBuf::new(), data: PathBuf::new(), fetches: false, env: Vec::new() },
+            work,
+            state: Mutex::new(State {
+                setup: Setup { status: SetupStatus::Ready, progress: 1.0, error: None },
+                entries: Vec::new(),
+                closing: false,
+            }),
+            wake: Condvar::new(),
+            notify: Box::new(|| {}),
+            stop_setup: Arc::default(),
+        };
+        let queue = Queue { shared: Arc::new(shared), next: AtomicU64::new(1), alone: None };
+        queue.add(vec!["a.mov".into()]);
+        queue.shared.change(1, |entry| entry.card.status = Status::Ready);
+        queue
+    }
+
+    /// The words of "one two three two", which start every second, with the pause before the third cut to `pause`.
+    fn prepared(pause: i64) -> Prepared {
+        let texts = ["one", "two", "three", "two"];
+        let words = texts.iter().enumerate().map(|(i, text)| {
+            let start_us = i as i64 * S - if i > 1 { S - pause } else { 0 };
+            Word { text: (*text).into(), start_us, end_us: start_us + S / 4, sure: 1.0 }
+        });
+        let kept = vec![(0, S + pause), (2 * S, 2 * S)];
+        Prepared { clip: Clip::default(), words: words.collect(), duration_us: 3 * S + pause, kept, faces: Vec::new() }
+    }
+
+    fn check(queue: &Queue, pause: i64) {
+        queue.shared.change(1, |entry| {
+            entry.asks = true;
+            entry.take(Some(prepared(pause)));
+            entry.card.status = Status::Checking;
+        });
+    }
+
+    fn finish(queue: &Queue, settings: &Settings) {
+        queue.shared.change(1, |entry| {
+            entry.made = Some(Made { recipe: entry.recipe(settings), prepared: entry.prepared.clone().unwrap() });
+            entry.card.status = Status::Done;
+            entry.card.output = Some("a edited.mp4".into());
+        });
+    }
+
+    fn card(queue: &Queue, settings: &Settings) -> Card {
+        queue.view(settings).cards.remove(0)
+    }
+
+    #[test]
+    fn corrections_and_photos_stay_when_a_video_is_stopped_or_made_again() {
+        let (queue, natural) = (queue(), Settings::default());
+        let tight = Settings { cuts: Cuts::Tight, ..natural.clone() };
+        queue.add_photos(1, vec!["a.jpg".into()]);
+        let photo = card(&queue, &natural).photos[0].id;
+        let done = |fixes: &[(usize, &str)], place| {
+            let card = card(&queue, &natural);
+            let is: Vec<_> = card.fixes.iter().map(|(at, text)| (*at, text.as_str())).collect();
+            assert_eq!((is.as_slice(), card.photos[0].word, card.lost), (fixes, place, 0));
+        };
+        queue.start(Some(1), &natural);
+        check(&queue, S / 2);
+        queue.fix_word(1, 3, Some("too".into()));
+        queue.fix_word(1, 0, Some(String::new()));
+        queue.place_photo(1, photo, Some(2), 3);
+        done(&[(0, ""), (3, "too")], Some(2));
+        // Stopped and started again, with other cuts.
+        queue.cancel(1);
+        assert_eq!(card(&queue, &natural).status, Status::Ready);
+        assert_eq!(queue.unfinished(), Some(Unfinished::Words));
+        queue.start(Some(1), &tight);
+        check(&queue, S / 5);
+        done(&[(0, ""), (3, "too")], Some(2));
+        // Finished and made again.
+        queue.words_checked(1);
+        assert!(card(&queue, &tight).drawing);
+        finish(&queue, &tight);
+        assert_eq!(queue.unfinished(), None);
+        queue.start(Some(1), &natural);
+        check(&queue, S / 2);
+        done(&[(0, ""), (3, "too")], Some(2));
+        assert_eq!(queue.unfinished(), Some(Unfinished::Words));
+        // Given back as it was heard.
+        queue.fix_word(1, 0, None);
+        done(&[(3, "too")], Some(2));
+    }
+
+    #[test]
+    fn a_correction_whose_word_is_not_heard_any_more_is_not_put_on_another() {
+        let (queue, settings) = (queue(), Settings::default());
+        check(&queue, S / 2);
+        queue.fix_word(1, 3, Some("too".into()));
+        queue.shared.change(1, |entry| {
+            let mut other = prepared(S / 2);
+            other.words[3].text = "tune".into();
+            entry.take(Some(other));
+        });
+        let now = card(&queue, &settings);
+        assert_eq!((now.fixes.len(), now.lost), (0, 1));
+    }
+
+    #[test]
+    fn stopping_a_remake_brings_the_finished_video_back() {
+        let (queue, settings) = (queue(), Settings::default());
+        check(&queue, S / 2);
+        finish(&queue, &settings);
+        queue.start(Some(1), &settings);
+        assert_eq!(card(&queue, &settings).cut_us, None);
+        queue.cancel(1);
+        let now = card(&queue, &settings);
+        assert_eq!((now.status, now.changed), (Status::Done, false));
+        assert_eq!((now.cut_us, now.output), (Some(3 * S + S / 2), Some("a edited.mp4".into())));
+    }
+
+    #[test]
+    fn a_finished_video_tells_when_it_would_be_different_now() {
+        let (queue, settings) = (queue(), Settings::default());
+        check(&queue, S / 2);
+        finish(&queue, &settings);
+        let changed = |settings: &Settings| card(&queue, settings).changed;
+        assert!(!changed(&settings));
+        assert!(changed(&Settings { look: Look::Box, ..settings.clone() }));
+        // Without a title it does not matter how long it stays, and checking the words changes nothing by itself.
+        assert!(!changed(&Settings { title_fades: true, check_words: true, ..settings.clone() }));
+        queue.set_title(1, "  ".into());
+        assert!(!changed(&settings));
+        queue.set_title(1, "New".into());
+        assert!(changed(&settings));
+    }
+
+    #[test]
+    fn a_removed_video_can_be_put_back_with_what_was_done_to_it() {
+        let (queue, settings) = (queue(), Settings::default());
+        check(&queue, S / 2);
+        queue.fix_word(1, 3, Some("too".into()));
+        queue.hide(1);
+        assert!(queue.view(&settings).cards.is_empty() && queue.unfinished().is_none());
+        assert!(queue.restore(1));
+        assert_eq!(card(&queue, &settings).fixes.len(), 1);
+        // One that was being made stops at once and starts again when it is put back.
+        queue.shared.change(1, |entry| entry.card.status = Status::Working);
+        queue.hide(1);
+        assert!(queue.shared.lock().entries[0].cancel.load(Ordering::Relaxed));
+        queue.shared.change(1, Entry::stopped);
+        assert!(queue.restore(1));
+        assert_eq!(card(&queue, &settings).status, Status::Waiting);
+        // Later it is gone for good.
+        queue.hide(1);
+        forget(&queue.shared, 1);
+        assert!(!queue.restore(1) && queue.shared.lock().entries.is_empty());
     }
 }

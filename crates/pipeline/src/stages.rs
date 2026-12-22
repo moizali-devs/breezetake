@@ -1,5 +1,5 @@
 //! The steps from a dropped file to a finished video. Each opens the engine anew on the job's own project file.
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -40,6 +40,8 @@ pub struct Prepared {
     pub duration_us: i64,
     /// The stretches of the original that stay, in order: where each starts and how long it is.
     pub kept: Vec<(i64, i64)>,
+    /// Where the face is through the cut video, so the title and the captions stay off it.
+    pub faces: Vec<Face>,
 }
 
 type Progress<'a> = &'a mut dyn FnMut(&'static str, f32);
@@ -156,7 +158,7 @@ pub fn study(job: &Job) -> Result<(Vec<f32>, Vec<Face>)> {
         sound = bars(&engine.job("analyze", ask, &mut |_| {}).unwrap_or_default());
     }
     engine.close();
-    let faces = faces(job, &clip, clip.duration_us, 48, &mut |_| {});
+    let faces = faces(job, &clip, clip.duration_us, 240, &mut |_| {});
     match faces {
         Err(e) if e == CANCELLED => Err(e),
         faces => Ok((sound, faces.unwrap_or_default())),
@@ -344,7 +346,7 @@ pub fn prepare(job: &Job, settings: &Settings, progress: Progress) -> Result<Pre
     if words.is_empty() {
         return Err("NO_SPEECH: no words".into());
     }
-    Ok(Prepared { clip, words, duration_us, kept })
+    Ok(Prepared { clip, words, duration_us, kept, faces: Vec::new() })
 }
 
 /// The stretches of the original on the main track. Empty when the engine does not say, which only hides the cuts
@@ -388,11 +390,21 @@ fn faces(job: &Job, clip: &Clip, duration_us: i64, most: i64, progress: &mut dyn
     Ok(faces.collect())
 }
 
+/// Where the face is in the cut video. Without it the captions take their usual place.
+pub fn find_faces(job: &Job, prepared: &Prepared, progress: Progress) -> Result<Vec<Face>> {
+    const STAGE: &str = "Finding room for the words";
+    progress(STAGE, 0.0);
+    match faces(job, &prepared.clip, prepared.duration_us, 240, &mut |done| progress(STAGE, done)) {
+        Err(e) if e == CANCELLED => Err(e),
+        faces => Ok(faces.unwrap_or_default()),
+    }
+}
+
 /// Adds the captions, the title and the photos and writes the finished video. Returns where it is.
 pub fn finish(
     job: &Job,
     prepared: &Prepared,
-    fixes: &HashMap<usize, String>,
+    fixes: &BTreeMap<usize, String>,
     photos: &[Placed],
     title: &str,
     settings: &Settings,
@@ -400,25 +412,21 @@ pub fn finish(
 ) -> Result<PathBuf> {
     let clip = &prepared.clip;
     let canvas = Canvas { width: clip.width, height: clip.height };
-    progress("Finding room for the words", 0.0);
-    // Without the face the captions take their usual place.
-    let faces =
-        match faces(job, clip, prepared.duration_us, 240, &mut |done| progress("Finding room for the words", done)) {
-            Err(e) if e == CANCELLED => return Err(e),
-            faces => faces.unwrap_or_default(),
-        };
+    // It was fine when the video was started, but the person may have taken an hour to check the words.
+    files::can_save(&settings.folder)?;
+    let faces = &prepared.faces;
     progress("Adding captions and title", 0.0);
     let words = captions::corrected(&prepared.words, fixes);
     let found = captions::split(&words, look::captions(settings.look), &settings.words, prepared.duration_us);
     let mut edits = Vec::new();
-    let caption_y = look::caption_y(&faces, settings.look, canvas);
+    let caption_y = look::caption_y(faces, settings.look, canvas);
     if !found.is_empty() {
         let segments: Vec<Value> =
             found.iter().map(|c| json!({"startUs": c.start_us, "endUs": c.end_us, "text": c.text})).collect();
         edits.push(json!({"type": "addCaptions", "segments": segments,
             "style": look::caption_style(settings.look, canvas), "transform": {"x": 0, "y": caption_y - 0.5}}));
     }
-    let title_look = look::title(title, settings.look, canvas, look::face_top(&faces));
+    let title_look = look::title(title, settings.look, canvas, look::face_top(faces));
     let mut engine = job.open(&job.project())?;
     let run = begin(&mut engine, "Captions and title")?;
     if let Some(title) = &title_look {
@@ -460,7 +468,7 @@ pub fn finish(
     engine.close();
 
     progress("Making your video", 0.0);
-    let part = Part::new(&settings.folder, &job.folder)?;
+    let part = files::Part::new(&settings.folder, &job.folder)?;
     let mut engine = job.open(&job.project())?;
     // The source's own size and rate at the engine's best quality. No preset: those change size, rate and loudness.
     let ask =
@@ -468,29 +476,6 @@ pub fn finish(
     engine.job("export_video", ask, &mut |done| progress("Making your video", done))?;
     engine.close();
     files::publish(&part.file(), &settings.folder, &files::stem(title, &job.source))
-}
-
-/// A hidden folder for the unfinished video, inside the folder it will end up in so the last step is only a rename.
-/// The engine writes its own temporary file beside the name it is given, and all of it goes when the job ends.
-struct Part(PathBuf);
-
-impl Part {
-    fn new(folder: &Path, job: &Path) -> Result<Self> {
-        let id = job.file_name().unwrap_or_default().to_string_lossy();
-        let part = Self(folder.join(format!(".breezetake-{id}")));
-        std::fs::create_dir_all(&part.0).map_err(|e| format!("OUTPUT_FOLDER: {e}"))?;
-        Ok(part)
-    }
-
-    fn file(&self) -> PathBuf {
-        self.0.join("video.mp4")
-    }
-}
-
-impl Drop for Part {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 #[cfg(test)]

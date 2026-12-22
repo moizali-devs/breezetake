@@ -4,6 +4,8 @@ pub fn plain(error: &str) -> String {
     let has = |parts: &[&str]| parts.iter().any(|part| error.contains(part));
     let text = if has(&["CANCELLED"]) {
         "Stopped."
+    } else if has(&["FILE_GONE", "MEDIA_MISSING"]) {
+        "The original video is gone. It was moved, renamed or deleted. Put it back or drop it in again."
     } else if has(&["NO_SPEECH"]) {
         "I could not hear anyone talking in this video, so there is nothing to cut or caption. Check that it has sound."
     } else if has(&["NO_PICTURE"]) {
@@ -18,10 +20,8 @@ pub fn plain(error: &str) -> String {
         "I cannot read this photo. Save it as a JPG or PNG and add it again. JPG, PNG, HEIC and WebP work."
     } else if has(&["PHOTO_GONE"]) {
         "I could not find this photo any more. Remove it and add it again."
-    } else if has(&["FILE_GONE", "MEDIA_MISSING"]) {
-        "The video is no longer where it was. If you moved or renamed it, drop it in again."
     } else if has(&["Permission denied", "Operation not permitted", "os error 13", "os error 5)", "OUTPUT_FOLDER"]) {
-        "I am not allowed to save in that folder. Choose another folder at Save to, then press Try again."
+        "I cannot save in that folder. Choose another one at Save to, then start again."
     } else if has(&["NOT_A_VIDEO"]) {
         "This does not look like a video I can open. MOV and MP4 files from a phone or camera work best."
     } else if has(&["ENGINE_STOPPED", "ENGINE_STUCK"]) {
@@ -46,6 +46,8 @@ mod tests {
             ("NO_SPEECH", "could not hear"),
             ("NOT_A_VIDEO: a.txt", "does not look like a video"),
             ("NOT_A_PHOTO: NOT_A_VIDEO: x", "cannot read this photo"),
+            ("OUTPUT_FOLDER: The system cannot find the path specified. (os error 3)", "Save to"),
+            ("FILE_GONE: ENGINE_STOPPED: writing: os error 5)", "is gone"),
             ("anything else", "original video is safe"),
         ] {
             let text = plain(error);

@@ -93,6 +93,7 @@ osascript -e 'tell application "System Events" to tell appearance preferences to
 launch "$work/drop" "" "$in/face.mp4"; sleep 8; shot 3-one-video-dark
 if hand drag 330 300 "$work/Dragged in.mov"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
 sleep 4; shot 3-video-dropped
+hand drag 330 300 "$work/Dragged in.mov"; sleep 1; shot 3-dropped-twice
 check "an HEVC original plays in the window" video_plays 3-playing
 if hand drag 80 84 "$work/jar-turned.heic"; then pass "a photo was dropped on the first video in the list"; else fail "dropping a photo"; fi
 sleep 5; shot 4-photo-dropped
@@ -105,11 +106,24 @@ sleep 2; shot 6-waiting-for-the-photo
 hand click -75 228; sleep 2; shot 7-placed
 hand click -75 290; sleep 2; shot 8-fixing-a-word
 hand key 53 0; sleep 1
+# Command and W, then Command and Q: both ask, and Return is the safe answer.
+hand key 13 0 cmd; sleep 2; shot 8-closing-asks
+hand key 36 0; sleep 1; hand key 12 0 cmd; sleep 2; hand key 36 0; sleep 2; shot 8-stayed
+check "closing or quitting in the middle of the words asks, and Return stays" window_up
 hand click -150 -37; sleep 2
 if finished "$work/drop" 2 200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
 for made in "$work"/drop/finished/*.mp4; do cp "$made" "$out/drop-$(basename "$made")"; done
 sleep 2; shot 9-drop-finished
 check "the finished video plays in the window" video_plays 9-playing
+# Command and Backspace: in the title they delete the text; elsewhere they remove the video, whose photo goes 12 s later.
+has_photo() { ls "$work"/drop/cache/jobs/*-photos/*.heic >/dev/null 2>&1; }
+hand click -150 94; hand key 0 0; hand key 11 0; sleep 1; shot 9-title-typed
+hand key 51 0 cmd; sleep 14; shot 9-title-deleted
+check "Command and Backspace in the title leave the video in the list" has_photo
+hand click 60 -60; hand key 51 0 cmd; sleep 2; shot 9-removed-with-undo; sleep 13
+if has_photo; then fail "Command and Backspace remove the video"; else pass "Command and Backspace remove the video"; fi
+hand key 13 0 cmd; sleep 5
+if window_up; then fail "Command and W close the window when nothing is unfinished"; else pass "Command and W close the window when nothing is unfinished"; fi
 pkill -f "$exe"; sleep 2
 
 # What a downloaded copy meets: the Mac should refuse it until Open Anyway.

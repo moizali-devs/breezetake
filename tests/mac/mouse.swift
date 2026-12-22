@@ -2,7 +2,7 @@
 // small window of its own starts; `click` presses the mouse there; `key` brings the app forward and presses the key
 // with the code x. x and y are points from the window's top left
 // corner, or from its bottom right one when negative.
-// swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0
+// swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0 [cmd]
 import AppKit
 
 let given = CommandLine.arguments
@@ -50,10 +50,12 @@ if given[1] == "key" {
     NSWorkspace.shared.runningApplications.first { $0.localizedName == owner }?.activate()
     usleep(500_000)
     for down in [true, false] {
-        CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(given[3])!, keyDown: down)?.post(tap: .cghidEventTap)
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(given[3])!, keyDown: down)
+        event?.flags = given.count > 5 ? .maskCommand : []
+        event?.post(tap: .cghidEventTap)
         usleep(80_000)
     }
-    print("pressed key \(given[3])")
+    print("pressed key \(given[3]) \(given.dropFirst(5).joined())")
     exit(0)
 }
 

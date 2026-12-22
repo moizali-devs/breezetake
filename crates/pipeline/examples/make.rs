@@ -1,6 +1,6 @@
 //! Makes one video without the window and keeps the project beside it, to look at what the pipeline decided:
 //! `cargo run -p breezetake-pipeline --example make -- <engine> <data folder> <work folder> <video> <title> <settings.json>`
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,7 +8,7 @@ use std::time::Instant;
 use breezetake_pipeline::engine::EngineConfig;
 use breezetake_pipeline::models;
 use breezetake_pipeline::settings::Settings;
-use breezetake_pipeline::stages::{Job, finish, prepare};
+use breezetake_pipeline::stages::{Job, find_faces, finish, prepare};
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -30,10 +30,11 @@ fn main() -> Result<(), String> {
             last = stage;
         }
     };
-    let prepared = prepare(&job, &settings, &mut progress)?;
+    let mut prepared = prepare(&job, &settings, &mut progress)?;
+    prepared.faces = find_faces(&job, &prepared, &mut progress)?;
     let words = serde_json::to_string(&prepared.words).map_err(|e| e.to_string())?;
     std::fs::write(job.folder.join("words.json"), words).map_err(|e| e.to_string())?;
-    let output = finish(&job, &prepared, &HashMap::new(), &[], title, &settings, &mut progress)?;
+    let output = finish(&job, &prepared, &BTreeMap::new(), &[], title, &settings, &mut progress)?;
     eprintln!("{:6.1} s  done", begun.elapsed().as_secs_f32());
     println!("{}", output.display());
     Ok(())

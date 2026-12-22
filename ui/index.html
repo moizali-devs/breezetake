@@ -109,7 +109,7 @@
       <section id="title-part">
         <label class="head" for="title">Title</label>
         <div class="field">
-          <textarea id="title" rows="1" maxlength="120" placeholder="Type a title, or leave it empty"></textarea>
+          <textarea id="title" dir="auto" rows="1" maxlength="120" placeholder="Type a title, or leave it empty"></textarea>
         </div>
         <div class="seg" id="title-time" role="radiogroup" aria-label="How long the title stays">
           <label><input type="radio" name="title" value="stays"><span>Stays on</span></label>
@@ -152,6 +152,7 @@
         <div id="more-part" hidden>
           <h3 class="head">Save to</h3>
           <button id="folder" class="folder"><svg><use href="#i-folder"/></svg><span></span><em>Change</em></button>
+          <p id="folder-bad" class="note bad" role="alert" hidden></p>
           <h3 class="head">Names and words I use</h3>
           <p class="note">Spelled your way in the captions.</p>
           <div id="words" class="chips"></div>
@@ -179,7 +180,13 @@
   </aside>
 
   <div id="veil" aria-hidden="true"><span></span></div>
-  <div id="toast" role="status"></div>
+  <div id="toast" role="status"><span></span><button hidden></button></div>
+
+  <dialog id="leave" aria-labelledby="leave-title">
+    <h2 id="leave-title">Quit Breezetake?</h2>
+    <p id="leave-text"></p>
+    <div class="choice"><button id="leave-quit" class="button">Quit</button><button id="leave-stay" class="button main" autofocus>Keep going</button></div>
+  </dialog>
 
   <dialog id="about">
     <img src="icon.png" alt="" width="96" height="96">
