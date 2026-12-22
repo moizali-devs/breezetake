@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests the finished disk image like the person who gets it: on a Mac without Homebrew, through the app's own window.
-# scripts/test-mac.sh <folder with the .dmg and test clips> <folder for results>. Made for a throwaway GitHub Mac: it
+# tests/mac/test.sh <folder with the .dmg and test clips> <folder for results>. Made for a throwaway GitHub Mac: it
 # moves /opt/homebrew away and installs the app in /Applications.
 set -uo pipefail
 in=$(cd "$1" && pwd); mkdir -p "$2"; out=$(cd "$2" && pwd); here=$(cd "$(dirname "$0")" && pwd)
@@ -64,10 +64,12 @@ finished() { # <data folder> <how many> <seconds>
 
 work=$(mktemp -d)
 begun=$SECONDS
-launch "$work/first" "It works on a Mac" "$in/talk.mov" "$in/face.mp4"
+# The photos go to the first video, spread over its words.
+cp "$in"/*.heic "$in/cutout.png" "$work/"
+launch "$work/first" "It works on a Mac" "$in/face.mp4" "$in/talk.mov" "$work/hills.heic" "$work/jar-turned.heic" "$work/cutout.png"
 sleep 12; shot 1-first-launch
 check "the window's program stays up" window_up
-if finished "$work/first" 2 1200; then pass "two videos made after a first launch with download, $((SECONDS - begun)) s"; else fail "videos from the window"; fi
+if finished "$work/first" 2 1200; then pass "two videos, one with three photos, made after a first launch with download, $((SECONDS - begun)) s"; else fail "videos from the window"; fi
 sleep 2; shot 2-finished
 cp "$work"/first/finished/*.mp4 "$out"/ 2>/dev/null
 cp "$work/first/cache/jobs/problems.log" "$out/problems.log" 2>/dev/null
@@ -77,18 +79,30 @@ check "nothing keeps running after quitting" bash -c "! pgrep -f 'talking-cut mc
 
 mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
 cp "$in/talk.mov" "$work/Dragged in.mov"
-launch "$work/drop" ""; sleep 8
-if swift "$here/drag-file.swift" "$work/Dragged in.mov" "Talking Cut" 2>&1 | tee "$out/drag.txt"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
-sleep 4; shot 3-after-drop
-swift "$here/drag-file.swift" click "Talking Cut" | tee -a "$out/drag.txt"
-sleep 3; shot 4-after-click
-if finished "$work/drop" 1 200; then pass "the dropped video was made after a click on the button: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
-shot 5-drop-finished
+hand() { swift "$here/mouse.swift" "$1" "Talking Cut" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
+# The places below are those of the window's first size, title bar included.
+launch "$work/drop" "" "$in/face.mp4"; sleep 8
+if hand drag 364 600 "$work/Dragged in.mov"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
+sleep 4; shot 3-video-dropped
+if hand drag 300 226 "$work/jar-turned.heic"; then pass "a photo was dropped on the first card"; else fail "dropping a photo"; fi
+sleep 5; shot 4-photo-dropped
+check "the app keeps its own copy of the photo" bash -c "ls '$work'/drop/cache/jobs/*-photos/*.heic"
+rm "$work/jar-turned.heic"
+hand click -98 -37
+sleep 3; shot 5-started
+if finished "$work/drop" 1 200; then pass "the video without photos was made without stopping: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
+sleep 2; shot 6-waiting-for-the-photo
+hand click 623 318; sleep 3; shot 7-words
+hand click 438 467; sleep 2; shot 8-placed
+hand click 778 608; sleep 2
+if finished "$work/drop" 2 200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
+for made in "$work"/drop/finished/*.mp4; do cp "$made" "$out/drop-$(basename "$made")"; done
+shot 9-drop-finished
 pkill -f "$exe"; sleep 2
 
 # What a downloaded copy meets: the Mac should refuse it until Open Anyway.
 xattr -w -r com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$app"
 note "Gatekeeper: $(spctl --assess --type execute -vv "$app" 2>&1 | tr '\n' ' ')"
-(open -a "$app" 2>&1 | head -2) & sleep 8; shot 6-downloaded-copy-blocked
+(open -a "$app" 2>&1 | head -2) & sleep 8; shot 10-downloaded-copy-blocked
 rm -f "$out/engine-now.log"
 exit $bad

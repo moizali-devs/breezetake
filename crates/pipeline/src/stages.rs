@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::engine::{CANCELLED, Engine, EngineConfig};
 use crate::look::{self, Canvas, Face};
+use crate::photos::{self, Placed};
 use crate::settings::{Cuts, Settings};
 use crate::{Result, Word, captions, files, models, number};
 
@@ -129,6 +130,83 @@ pub fn look_at(job: &Job) -> Result<(Clip, Option<String>)> {
     engine.close();
     Ok((clip, picture))
 }
+
+/// Looks at a photo: a small picture of it as a data URL. An error means it cannot be shown in a video either.
+pub fn look_at_photo(job: &Job) -> Result<String> {
+    let file = job.folder.join("look.json");
+    job.new_project(&file)?;
+    let mut engine = job.open(&file)?;
+    let run = begin(&mut engine, "Look")?;
+    let asset = import(&mut engine, &run, &job.source).map_err(not_a_photo)?;
+    let (width, height) = (number(&asset, "width"), number(&asset, "height"));
+    if asset["kind"] != "image" || width < 1 || height < 1 {
+        return Err("NOT_A_PHOTO: not a still picture".into());
+    }
+    // The middle of it, filling a square on the colour of the card.
+    let fill = width.max(height) as f64 / width.min(height) as f64;
+    let edits = json!([
+        {"type": "setCanvas", "width": 320, "height": 320, "fps": 30, "background": "#e3efed"},
+        {"type": "addSticker", "assetId": asset["id"], "startUs": 0,
+            "transform": {"x": 0, "y": 0, "scale": fill, "rotation": 0, "opacity": 1}},
+    ]);
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits})).map_err(not_a_photo)?;
+    let frames =
+        engine.call_raw("inspect_frames", json!({"times_us": [100_000], "width": 320})).map_err(not_a_photo)?;
+    let images = frames["content"].as_array().into_iter().flatten();
+    let picture = images
+        .filter(|c| c["type"] == "image")
+        .find_map(|image| Some(format!("data:{};base64,{}", image["mimeType"].as_str()?, image["data"].as_str()?)));
+    end(&mut engine, &run)?;
+    engine.close();
+    picture.ok_or_else(|| "NOT_A_PHOTO: no picture".into())
+}
+
+fn not_a_photo(error: String) -> String {
+    if error == CANCELLED || error.starts_with("ENGINE_") { error } else { format!("NOT_A_PHOTO: {error}") }
+}
+
+/// Puts the photos over the video, one at a time, each from its word on.
+fn add_photos(engine: &mut Engine, run: &str, prepared: &Prepared, photos: &[Placed], place: Place) -> Result<()> {
+    let mut photos: Vec<&Placed> = photos.iter().filter(|p| p.word < prepared.words.len()).collect();
+    photos.sort_by_key(|p| p.word);
+    let wanted: Vec<(i64, i64)> =
+        photos.iter().map(|p| (prepared.words[p.word].start_us, i64::from(p.seconds) * 1_000_000)).collect();
+    let mut added = Vec::new();
+    let mut edits = Vec::new();
+    for (photo, shown) in photos.iter().zip(photos::schedule(&wanted, prepared.duration_us)) {
+        let asset = import(engine, run, &photo.file).map_err(|e| match e.as_str() {
+            "FILE_GONE" => "PHOTO_GONE".into(),
+            _ => not_a_photo(e),
+        })?;
+        let (y, scale) = place((number(&asset, "width"), number(&asset, "height")));
+        let long = shown.end_us - shown.start_us;
+        edits.push(json!({"type": "addSticker", "assetId": asset["id"], "startUs": shown.start_us, "durationUs": long,
+            "transform": {"x": 0, "y": y - 0.5, "scale": scale, "rotation": 0, "opacity": 1}}));
+        added.push(asset["id"].clone());
+    }
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "photos", "edits": edits}))?;
+    // The same photo twice is one asset, so its clips are looked up by asset, not one by one.
+    let state = engine.call("get_state", json!({}))?;
+    let clips =
+        state["tracks"].as_array().into_iter().flatten().flat_map(|t| t["clips"].as_array().into_iter().flatten());
+    let mut edits = Vec::new();
+    for clip in clips.filter(|clip| added.contains(&clip["content"]["assetId"])) {
+        let id = &clip["id"];
+        edits.push(json!({"type": "updateClip", "clipId": id,
+            "shape": {"radius": 0.05, "borderWidth": 0, "borderColor": "#ffffff", "shadow": 0}}));
+        for slot in ["in", "out"] {
+            edits.push(json!({"type": "setAnimation", "clipId": id, "slot": slot,
+                "animation": {"kind": "fade", "durationUs": 200_000}}));
+        }
+    }
+    if edits.len() < added.len() {
+        return Err("TOOL_FAILED: a photo is missing".into());
+    }
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "photo-look", "edits": edits})).map(|_| ())
+}
+
+/// The height and scale for a photo of so many pixels.
+type Place<'a> = &'a dyn Fn((i64, i64)) -> (f64, f64);
 
 /// How quiet parts are cut: the pause that stays, and the silence kept before and after a word next to a cut.
 fn cutting(cuts: Cuts) -> (i64, i64, i64) {
@@ -255,11 +333,12 @@ fn faces(job: &Job, prepared: &Prepared, progress: &mut dyn FnMut(f32)) -> Resul
     Ok(faces.collect())
 }
 
-/// Adds the captions and the title and writes the finished video. Returns where it is.
+/// Adds the captions, the title and the photos and writes the finished video. Returns where it is.
 pub fn finish(
     job: &Job,
     prepared: &Prepared,
     fixes: &HashMap<usize, String>,
+    photos: &[Placed],
     title: &str,
     settings: &Settings,
     progress: Progress,
@@ -276,12 +355,12 @@ pub fn finish(
     let words = captions::corrected(&prepared.words, fixes);
     let found = captions::split(&words, look::captions(settings.look), &settings.words, prepared.duration_us);
     let mut edits = Vec::new();
+    let caption_y = look::caption_y(&faces, settings.look, canvas);
     if !found.is_empty() {
         let segments: Vec<Value> =
             found.iter().map(|c| json!({"startUs": c.start_us, "endUs": c.end_us, "text": c.text})).collect();
-        let y = look::caption_y(&faces, settings.look, canvas) - 0.5;
         edits.push(json!({"type": "addCaptions", "segments": segments,
-            "style": look::caption_style(settings.look, canvas), "transform": {"x": 0, "y": y}}));
+            "style": look::caption_style(settings.look, canvas), "transform": {"x": 0, "y": caption_y - 0.5}}));
     }
     let title_look = look::title(title, settings.look, canvas, look::face_top(&faces));
     let mut engine = job.open(&job.project())?;
@@ -314,6 +393,12 @@ pub fn finish(
                 "animation": {"kind": "fade", "durationUs": 400_000}}));
         }
         engine.call("apply_edits", json!({"run_id": run, "request_id": "title", "edits": edits}))?;
+    }
+    if !photos.is_empty() {
+        add_photos(&mut engine, &run, prepared, photos, &|size| {
+            let place = look::photo(size, title_look.as_ref(), caption_y, settings.look, canvas);
+            (place.y, place.scale)
+        })?;
     }
     end(&mut engine, &run)?;
     engine.close();

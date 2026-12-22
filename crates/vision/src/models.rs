@@ -27,7 +27,7 @@ impl Model {
     }
 }
 
-// Sizes and SHA-256 checked 2026-10-09 against the pinned commits below. Licences: docs/BUILDING.md.
+// Sizes and SHA-256 checked 2026-10-09 against the pinned commits below. Licences: docs/third-party.md.
 
 /// YuNet face detector, MIT, OpenCV Zoo. The 2026may export takes any input size.
 pub const YUNET: Model = Model {
@@ -38,7 +38,7 @@ pub const YUNET: Model = Model {
     sha256: "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
 };
 
-/// MediaPipe Face Mesh V2, Apache-2.0, converted from TFLite by scripts/convert-mediapipe.py and
+/// MediaPipe Face Mesh V2, Apache-2.0, converted from TFLite by scripts/models/convert-mediapipe.py and
 /// published with its licence and notice at github.com/tomasmach/nuzky-models.
 pub const FACE_MESH: Model = Model {
     file: "face-landmarks-v2.onnx",
@@ -48,7 +48,7 @@ pub const FACE_MESH: Model = Model {
     sha256: "6fc4bae7e3e2c5c0870e8d1b764839c7dcefee7e96c874b454da8be514e19f47",
 };
 
-/// MediaPipe Blendshape V2, Apache-2.0, converted from TFLite by scripts/convert-mediapipe.py.
+/// MediaPipe Blendshape V2, Apache-2.0, converted from TFLite by scripts/models/convert-mediapipe.py.
 pub const BLENDSHAPES: Model = Model {
     file: "face-blendshapes-v2.onnx",
     label: "face expressions",
@@ -57,7 +57,7 @@ pub const BLENDSHAPES: Model = Model {
     sha256: "74029fcef4076695dd1129d9c45a3d766532745868bd1eb3cc1deff87e7d6d66",
 };
 
-/// MediaPipe Selfie Segmenter, Apache-2.0, converted from TFLite by scripts/convert-mediapipe.py.
+/// MediaPipe Selfie Segmenter, Apache-2.0, converted from TFLite by scripts/models/convert-mediapipe.py.
 pub const SELFIE: Model = Model {
     file: "selfie-segmenter.onnx",
     label: "person finder",
@@ -75,7 +75,7 @@ pub const MATTING: Model = Model {
     sha256: "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
 };
 
-/// BiRefNet_lite, MIT, exported by scripts/convert-birefnet.py with native `DeformConv`: the
+/// BiRefNet_lite, MIT, exported by scripts/models/convert-birefnet.py with native `DeformConv`: the
 /// onnx-community export needed 6-7 GB and 7 s a frame, this one about 2 GB and 2 s. Too large for
 /// a file in git, so it is a release asset of the models repository.
 pub const BIREFNET: Model = Model {

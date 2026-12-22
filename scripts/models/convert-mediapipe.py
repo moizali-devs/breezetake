@@ -33,7 +33,7 @@ and synthetic inputs.
 Run from the repository root (everything, including the uv cache, stays in
 tmp-test/vision-convert/, which is gitignored):
 
-    UV_CACHE_DIR=tmp-test/vision-convert/uv-cache uv run --script scripts/convert-mediapipe.py
+    UV_CACHE_DIR=tmp-test/vision-convert/uv-cache uv run --script scripts/models/convert-mediapipe.py
 
 Needs `ffmpeg` and `ffprobe` on PATH. Outputs land in tmp-test/vision-convert/out/.
 """

@@ -1,26 +1,30 @@
+# Built files
 /target
 /target-*
 /node_modules
-/dist
-/site/.next
-/site/.vercel
-/site/next-env.d.ts
-*.tsbuildinfo
-.DS_Store
-/.cargo/config.toml
 /src-tauri/gen/schemas
+__pycache__/
+
+# Settings and secrets of one computer
+/.cargo/config.toml
+.env
+.env.*
 *.local
 CLAUDE.local.md
+
+# Videos and photos made or tried while testing never belong here
+/samples
+/finished
+/tmp-test
+*.mov
+*.MOV
+
+.DS_Store
+Thumbs.db
 .playwright-mcp/
-/tmp-test/
-__pycache__/
 # Core dumps can hold memory contents such as tokens.
 *.core
 core.[0-9]*
 /core
 /src-tauri/core
 /crates/*/core
-/account/node_modules
-/account/.next
-/account/next-env.d.ts
-/account/deploy/.env

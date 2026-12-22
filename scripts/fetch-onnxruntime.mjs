@@ -3,10 +3,8 @@
 // linking it, into the build dependencies directory: Microsoft's NuGet package, which carries the
 // library for every system, is checked against its pinned SHA-256 and only this system's library and
 // the licence notices are kept. Prints the library's path. Debug builds find it there;
-// scripts/build-bundles.mjs puts it in the installers. With `ios` it keeps the package's static framework for iOS
-// instead, which scripts/ios/build-engine.sh links into the phone app's engine, and prints the framework's path. With
-// `android` it keeps the arm64-v8a library from the package's Android AAR, which scripts/android/build-engine.sh links
-// the engine to and ships beside it, and prints the library's path.
+// scripts/build-mac.mjs puts it in the installers. The options
+// `ios` and `android` are Nuzky's, for its phone app, which is not part of Talking Cut.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';

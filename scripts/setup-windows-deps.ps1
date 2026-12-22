@@ -15,7 +15,7 @@ if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha25
     throw "FFmpeg checksum mismatch: delete $archive and retry."
 }
 $env:FFMPEG_DIR = Join-Path $deps $name
-# scripts/build-bundles.mjs names the build in build-info, where its source comes from.
+# Whoever passes the build on names the build in build-info, where its source comes from.
 $env:FFMPEG_BTBN_TAG = $tag
 if (!(Test-Path "$env:FFMPEG_DIR/include/libavcodec/avcodec.h")) {
     Expand-Archive $archive -DestinationPath $deps -Force

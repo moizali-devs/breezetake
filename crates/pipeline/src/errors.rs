@@ -14,6 +14,10 @@ pub fn plain(error: &str) -> String {
         "The speech tools are not on this computer yet. Connect to the internet, then press Try again."
     } else if has(&["No space left", "not enough space", "os error 28", "os error 112", "DISK_FULL"]) {
         "This computer is out of space. Free up some room, then press Try again."
+    } else if has(&["NOT_A_PHOTO"]) {
+        "I cannot read this photo. Save it as a JPG or PNG and add it again. JPG, PNG, HEIC and WebP work."
+    } else if has(&["PHOTO_GONE"]) {
+        "I could not find this photo any more. Remove it and add it again."
     } else if has(&["FILE_GONE", "MEDIA_MISSING"]) {
         "The video is no longer where it was. If you moved or renamed it, drop it in again."
     } else if has(&["Permission denied", "Operation not permitted", "os error 13", "os error 5)", "OUTPUT_FOLDER"]) {
@@ -41,6 +45,7 @@ mod tests {
             ("writing: No space left on device (os error 28)", "out of space"),
             ("NO_SPEECH", "could not hear"),
             ("NOT_A_VIDEO: a.txt", "does not look like a video"),
+            ("NOT_A_PHOTO: NOT_A_VIDEO: x", "cannot read this photo"),
             ("anything else", "original video is safe"),
         ] {
             let text = plain(error);

@@ -211,14 +211,45 @@ pub fn face_top(faces: &[Face]) -> Option<f64> {
 /// The middle of the captions as a share of the picture's height: one place for the whole video, under the chin
 /// also when the speaker leans in, and above the text TikTok and Instagram put at the bottom.
 pub fn caption_y(faces: &[Face], look: Look, canvas: Canvas) -> f64 {
-    let own = captions(look);
-    let half = (own.lines as f64 * own.size * 1.2 / 2.0 + 14.0) / canvas.units_high();
+    let half = caption_half(look, canvas);
     if !canvas.tall() {
         return 0.93 - half;
     }
     let lowest = 0.80 - half;
     let chin = at_share(faces.iter().map(|f| f.chin()).collect(), 0.97);
     chin.map_or(0.74, |chin| chin + 0.006 + half).clamp(0.725_f64.min(lowest), lowest)
+}
+
+/// Half the height of the tallest caption, with a little air, as a share of the picture's height.
+fn caption_half(look: Look, canvas: Canvas) -> f64 {
+    let own = captions(look);
+    (own.lines as f64 * own.size * 1.2 / 2.0 + 14.0) / canvas.units_high()
+}
+
+/// Where a photo goes: its middle as a share of the picture's height, and its scale, where 1 fits it in the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhotoPlace {
+    pub y: f64,
+    pub scale: f64,
+}
+
+/// Lays a photo of `size` pixels out in the middle, whole and in its own shape, as large as fits between the title and
+/// the captions. On a phone-shaped picture it stays 150 of 1080 away from both sides, clear of the buttons on the
+/// right. A tall photo gets smaller until it fits. Only a title so long that less than a quarter of the picture is
+/// left gets covered, from below; captions and buttons never. A small picture is at most doubled, so it stays sharp.
+/// Like a cutaway, a photo may cover the speaker.
+pub fn photo(size: (i64, i64), title: Option<&Title>, caption_y: f64, look: Look, canvas: Canvas) -> PhotoPlace {
+    let high = canvas.units_high();
+    let wide = canvas.width as f64 / canvas.unit();
+    let air = 26.0 / high;
+    let highest = if canvas.tall() { 0.115 } else { 0.05 };
+    let bottom = caption_y - caption_half(look, canvas) - air;
+    let top = title.map_or(highest, |title| title.y + title.height / 2.0 + air).min(bottom - 0.25);
+    let widest = if canvas.tall() { wide - 300.0 } else { wide * 0.7 };
+    let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
+    let doubled = 2.0_f64.max(360.0 / w.max(h));
+    let units = (widest / w).min((bottom - top) * high / h).min(doubled);
+    PhotoPlace { y: (top + bottom) / 2.0, scale: units / (wide / w).min(high / h) }
 }
 
 #[cfg(test)]
@@ -247,6 +278,34 @@ mod tests {
         let t = title("Start your brand here", Look::Classic, PHONE, Some(0.19)).unwrap();
         assert!(t.y + t.height / 2.0 <= 0.196, "{t:?}");
         assert!(t.y - t.height / 2.0 >= 0.11, "{t:?}");
+    }
+
+    #[test]
+    fn photos_stay_clear_of_title_captions_and_buttons() {
+        let wide = Canvas { width: 3840, height: 2160 };
+        let big = Canvas { width: 2160, height: 3840 };
+        for canvas in [PHONE, big, wide, Canvas { width: 1080, height: 1080 }] {
+            for look in [Look::Classic, Look::Quiet, Look::Box] {
+                for text in ["", "Short", "How to start your brand on TikTok Shop", &"long words ".repeat(12)] {
+                    let title = title(text, look, canvas, None);
+                    let caption = caption_y(&[], look, canvas);
+                    for (w, h) in [(4032, 3024), (3024, 4032), (1000, 1000), (12000, 9000), (1170, 2532), (9000, 500)] {
+                        let place = photo((w, h), title.as_ref(), caption, look, canvas);
+                        let fit = (canvas.width as f64 / w as f64).min(canvas.height as f64 / h as f64);
+                        let shown = (w as f64 * fit * place.scale, h as f64 * fit * place.scale / canvas.height as f64);
+                        let said = format!("{w}x{h} on {canvas:?}, {text:?}: {shown:?} {place:?}");
+                        assert!(place.y + shown.1 / 2.0 < caption - caption_half(look, canvas), "{said}");
+                        let over = title.as_ref().map_or(0.05, |t| t.y + t.height / 2.0);
+                        assert!(place.y - shown.1 / 2.0 > over, "{said}");
+                        let most = if canvas.tall() { 780.0 / 1080.0 } else { 0.7 };
+                        assert!(shown.0 <= canvas.width as f64 * most + 0.5, "{said}");
+                    }
+                }
+            }
+        }
+        // An icon is not blown up.
+        let icon = photo((200, 200), None, 0.74, Look::Classic, PHONE);
+        assert!((icon.scale * 1080.0 - 400.0).abs() < 0.1, "{icon:?}");
     }
 
     #[test]

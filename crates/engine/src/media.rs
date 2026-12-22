@@ -75,7 +75,15 @@ pub(crate) fn origin_us(input: &ff::format::context::Input) -> i64 {
 pub(crate) fn is_image_format(input: &ff::format::context::Input) -> bool {
     let format = input.format();
     let name = format.name();
-    name == "image2" || name.ends_with("_pipe") || tile_grid(input).is_some()
+    name == "image2" || name.ends_with("_pipe") || tile_grid(input).is_some() || is_heif_picture(input)
+}
+
+/// A HEIC or AVIF picture, which FFmpeg reads with its MP4 demuxer. One that is not made of tiles looks to it like a
+/// video of one frame. Sequences have other brands.
+fn is_heif_picture(input: &ff::format::context::Input) -> bool {
+    let brand = input.metadata().get("major_brand").map(str::to_owned);
+    brand.is_some_and(|brand| ["heic", "heix", "heim", "heis", "mif1", "avif"].contains(&brand.trim()))
+        && input.streams().all(|stream| stream.parameters().medium() != ff::media::Type::Audio)
 }
 
 /// A picture stored as tiles, as iPhones keep HEIC photos. FFmpeg demuxes each tile as a stream of its own; only
@@ -287,10 +295,13 @@ pub(crate) fn file_key(path: &str) -> String {
 }
 
 pub(crate) fn video_stream(input: &ff::format::context::Input) -> Option<ff::format::stream::Stream<'_>> {
+    // A HEIC picture can have its thumbnail beside it; the picture itself is the default.
+    let heif = is_heif_picture(input);
     input
         .streams()
         .filter(|s| s.parameters().medium() == ff::media::Type::Video)
-        .find(|s| !s.disposition().contains(Disposition::ATTACHED_PIC))
+        .filter(|s| !s.disposition().contains(Disposition::ATTACHED_PIC))
+        .min_by_key(|s| heif && !s.disposition().contains(Disposition::DEFAULT))
 }
 
 /// The sound that plays: the stream FFmpeg finds best among those it can decode. An iPhone from the 16 on records
@@ -1611,6 +1622,15 @@ mod tests {
             assert_eq!(out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), expected);
             assert_eq!((w, h), if angle == 180 { (3, 2) } else { (2, 3) });
         }
+    }
+
+    #[test]
+    fn a_heic_of_one_picture_without_tiles_is_an_image() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/one-picture-turned.heic");
+        let asset = probe(Path::new(path), "x".into()).unwrap();
+        assert_eq!((asset.kind, asset.duration_us, asset.has_audio), (AssetKind::Image, 0, false));
+        // Stored 96 by 64 with a note to turn it.
+        assert_eq!((asset.width, asset.height, asset.rotation), (64, 96, 90));
     }
 
     /// A mirrored quarter turn is a transpose: stored rows become columns, in order.

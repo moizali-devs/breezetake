@@ -54,7 +54,7 @@ writes out/birefnet-lite-pinned-order.onnx.
 Run from the repository root (everything, including the uv cache, stays in the gitignored
 tmp-test/birefnet-export/):
 
-    UV_CACHE_DIR=tmp-test/birefnet-export/uv-cache uv run --python 3.12 --script scripts/convert-birefnet.py \
+    UV_CACHE_DIR=tmp-test/birefnet-export/uv-cache uv run --python 3.12 --script scripts/models/convert-birefnet.py \
         [--patch-order training|pinned] [--bench]
 
 Needs `ffmpeg` on PATH, `tmp-test/face-open.png` and `face-blink.png` from scripts/fixtures.sh,

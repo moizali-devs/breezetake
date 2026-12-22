@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::engine::{CANCELLED, EngineConfig};
+use crate::photos::{self, Anchor, Placed};
 use crate::settings::Settings;
 use crate::stages::{self, Clip, Job, Prepared};
 use crate::{Word, errors, models};
@@ -29,6 +30,27 @@ pub enum Status {
     Unusable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhotoStatus {
+    Opening,
+    Ready,
+    /// It cannot be read; it can only be removed.
+    Unusable,
+}
+
+/// A photo on a video's card.
+#[derive(Clone, Debug, Serialize)]
+pub struct PhotoCard {
+    pub id: u64,
+    pub name: String,
+    pub status: PhotoStatus,
+    pub error: Option<String>,
+    /// The number of the word it appears on, once the video's words are known and one was chosen.
+    pub word: Option<usize>,
+    pub seconds: u32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Card {
     pub id: u64,
@@ -44,10 +66,22 @@ pub struct Card {
     pub output: Option<PathBuf>,
     /// How long the cut video is, once known.
     pub cut_us: Option<i64>,
+    pub photos: Vec<PhotoCard>,
+}
+
+/// What the window does not need to know about a photo.
+struct Photo {
+    original: PathBuf,
+    /// The app's own copy, so moving or deleting the original later changes nothing.
+    file: PathBuf,
+    picture: Option<String>,
+    anchor: Option<Anchor>,
 }
 
 struct Entry {
     card: Card,
+    /// By the id of the photo's card.
+    photos: HashMap<u64, Photo>,
     source: PathBuf,
     picture: Option<String>,
     cancel: Arc<AtomicBool>,
@@ -56,6 +90,13 @@ struct Entry {
     fixes: Option<HashMap<usize, String>>,
     /// The options when the video was started, so changing one later does not mix two looks.
     settings: Option<Settings>,
+}
+
+impl Entry {
+    /// The person is done with this video and it is being drawn, so its photos stay as they are.
+    fn drawing(&self) -> bool {
+        self.prepared.is_some() && matches!(self.card.status, Status::Waiting | Status::Working)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -148,6 +189,11 @@ impl Shared {
         (self.notify)();
     }
 
+    /// Where the copies of a video's photos are.
+    fn photo_folder(&self, id: u64) -> PathBuf {
+        self.work.join(format!("{}-{id}-photos", std::process::id()))
+    }
+
     /// The engine's own words, for whoever helps with a problem.
     fn log(&self, error: &str) {
         use std::io::Write;
@@ -230,7 +276,9 @@ impl Queue {
                     has_picture: false,
                     output: None,
                     cut_us: None,
+                    photos: Vec::new(),
                 },
+                photos: HashMap::new(),
                 source,
                 picture: None,
                 cancel: Arc::default(),
@@ -241,6 +289,64 @@ impl Queue {
         }
         self.shared.wake.notify_all();
         (self.shared.notify)();
+    }
+
+    /// Adds photos to a video. Files of other kinds are left out. Returns false when it is too late for this video.
+    pub fn add_photos(&self, id: u64, paths: Vec<PathBuf>) -> bool {
+        let mut added = false;
+        self.shared.change(id, |entry| {
+            if entry.card.status == Status::Unusable || entry.drawing() {
+                return;
+            }
+            added = true;
+            for original in paths.into_iter().filter(|path| photos::is_photo(path)) {
+                let photo = self.next.fetch_add(1, Ordering::Relaxed);
+                let ending = original.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+                entry.card.photos.push(PhotoCard {
+                    id: photo,
+                    name: original.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    status: PhotoStatus::Opening,
+                    error: None,
+                    word: None,
+                    seconds: photos::SECONDS,
+                });
+                let file = self.shared.photo_folder(id).join(format!("{photo}.{ending}"));
+                entry.photos.insert(photo, Photo { original, file, picture: None, anchor: None });
+            }
+        });
+        added
+    }
+
+    pub fn remove_photo(&self, id: u64, photo: u64) {
+        self.shared.change(id, |entry| {
+            if entry.drawing() {
+                return;
+            }
+            entry.card.photos.retain(|card| card.id != photo);
+            if let Some(photo) = entry.photos.remove(&photo) {
+                let _ = std::fs::remove_file(photo.file);
+            }
+        });
+    }
+
+    pub fn photo_picture(&self, id: u64, photo: u64) -> Option<String> {
+        self.shared.lock().entries.iter().find(|e| e.card.id == id)?.photos.get(&photo)?.picture.clone()
+    }
+
+    /// Chooses the word a photo appears on, or none, and how long it stays. Only while the words are shown.
+    pub fn place_photo(&self, id: u64, photo: u64, word: Option<usize>, seconds: u32) {
+        self.shared.change(id, |entry| {
+            let Some(card) = entry.card.photos.iter_mut().find(|card| card.id == photo) else { return };
+            card.seconds = seconds.clamp(1, 10);
+            if entry.card.status != Status::Checking {
+                return;
+            }
+            let said = word.and_then(|at| Some((at, entry.prepared.as_ref()?.words.get(at)?)));
+            card.word = said.map(|(at, _)| at);
+            if let Some(photo) = entry.photos.get_mut(&photo) {
+                photo.anchor = said.map(|(word, said)| Anchor { word, text: said.text.clone() });
+            }
+        });
     }
 
     pub fn set_title(&self, id: u64, title: String) {
@@ -272,6 +378,8 @@ impl Queue {
                     entry.prepared = None;
                     entry.fixes = None;
                     entry.settings = Some(settings.clone());
+                    // Their words are looked up again in the new cut.
+                    entry.card.photos.iter_mut().for_each(|photo| photo.word = None);
                 }
             }
             state.setup.status == SetupStatus::Failed
@@ -307,6 +415,7 @@ impl Queue {
             }
             state.entries.retain(|e| e.card.id != id);
         }
+        let _ = std::fs::remove_dir_all(self.shared.photo_folder(id));
         self.shared.wake.notify_all();
         (self.shared.notify)();
     }
@@ -366,20 +475,74 @@ fn clear(work: &Path) {
     }
 }
 
+/// Copies a photo into the app's folder and looks at the copy.
+fn open_photo(shared: &Shared, id: u64, photo: u64, original: &Path, job: &Job) {
+    let copied = job.source.parent().map_or(Ok(()), std::fs::create_dir_all);
+    let seen = match copied.and_then(|()| std::fs::copy(original, &job.source)) {
+        Ok(_) => stages::look_at_photo(job),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("PHOTO_GONE".into()),
+        Err(e) => Err(format!("NOT_A_PHOTO: {e}")),
+    };
+    let _ = std::fs::remove_dir_all(&job.folder);
+    let mut kept = false;
+    shared.change(id, |entry| {
+        let Some(card) = entry.card.photos.iter_mut().find(|card| card.id == photo) else { return };
+        kept = true;
+        match seen {
+            Ok(picture) => {
+                card.status = PhotoStatus::Ready;
+                if let Some(photo) = entry.photos.get_mut(&photo) {
+                    photo.picture = Some(picture);
+                }
+            }
+            Err(error) => {
+                shared.log(&error);
+                card.error = Some(errors::plain(&error));
+                card.status = PhotoStatus::Unusable;
+            }
+        }
+    });
+    if !kept {
+        let _ = std::fs::remove_file(&job.source);
+    }
+}
+
+/// The next photo nobody has looked at yet: its video, its own number, the original and the job for it.
+fn unopened_photo(shared: &Shared, state: &State) -> Option<(u64, u64, PathBuf, Job)> {
+    state.entries.iter().find_map(|entry| {
+        let card = entry.card.photos.iter().find(|photo| photo.status == PhotoStatus::Opening)?;
+        let photo = entry.photos.get(&card.id)?;
+        let mut job = shared.job(entry, "photo");
+        job.source = photo.file.clone();
+        // Stopping the video does not stop its photos from being looked at.
+        job.cancel = Arc::default();
+        Some((entry.card.id, card.id, photo.original.clone(), job))
+    })
+}
+
 fn open_all(shared: &Shared) {
     loop {
-        let (id, job) = {
+        let mut next_photo = None;
+        let next = {
             let mut state = shared.lock();
             loop {
                 if state.closing {
                     return;
                 }
                 if let Some(entry) = state.entries.iter().find(|e| e.card.status == Status::Opening) {
-                    break (entry.card.id, shared.job(entry, "look"));
+                    break Some((entry.card.id, shared.job(entry, "look")));
+                }
+                next_photo = unopened_photo(shared, &state);
+                if next_photo.is_some() {
+                    break None;
                 }
                 state = shared.wake.wait(state).unwrap_or_else(|broken| broken.into_inner());
             }
         };
+        if let Some((id, photo, original, job)) = next_photo {
+            open_photo(shared, id, photo, &original, &job);
+        }
+        let Some((id, job)) = next else { continue };
         let seen = stages::look_at(&job);
         let _ = std::fs::remove_dir_all(&job.folder);
         shared.change(id, |entry| match seen {
@@ -489,20 +652,28 @@ fn work(
             Some(prepared) => prepared,
             None => {
                 let prepared = stages::prepare(job, settings, &mut progress)?;
+                let mut photos = false;
                 shared.change(id, |entry| {
                     entry.card.cut_us = Some(prepared.duration_us);
                     entry.prepared = Some(prepared.clone());
+                    for card in entry.card.photos.iter_mut().filter(|card| card.status != PhotoStatus::Unusable) {
+                        photos = true;
+                        let anchor = entry.photos.get(&card.id).and_then(|photo| photo.anchor.as_ref());
+                        card.word = anchor.and_then(|anchor| anchor.find(&prepared.words));
+                    }
                 });
-                if settings.check_words {
+                // Photos need their words chosen, whatever the option says.
+                if settings.check_words || photos {
                     return Ok(None);
                 }
                 prepared
             }
         };
         // Read only now: the title can still be typed while the video is being listened to.
-        let title = shared.lock().entries.iter().find(|e| e.card.id == id).map(|e| e.card.title.clone());
-        let title = title.ok_or(CANCELLED)?;
-        stages::finish(job, &prepared, &fixes.unwrap_or_default(), &title, settings, &mut progress).map(Some)
+        let chosen = shared.lock().entries.iter().find(|e| e.card.id == id).map(|e| (e.card.title.clone(), placed(e)));
+        let (title, photos) = chosen.ok_or(CANCELLED)?;
+        let fixes = fixes.unwrap_or_default();
+        stages::finish(job, &prepared, &fixes, &photos, &title, settings, &mut progress).map(Some)
     })();
     let checks = matches!(result, Ok(None)) && !job.cancel.load(Ordering::Relaxed);
     if !checks {
@@ -543,6 +714,16 @@ fn work(
     if !shared.lock().entries.iter().any(|e| e.card.id == id && e.card.status == Status::Checking) {
         let _ = std::fs::remove_dir_all(&job.folder);
     }
+}
+
+/// The photos that have a word, for the finished video.
+fn placed(entry: &Entry) -> Vec<Placed> {
+    let ready = entry.card.photos.iter().filter(|card| card.status == PhotoStatus::Ready);
+    ready
+        .filter_map(|card| {
+            Some(Placed { file: entry.photos.get(&card.id)?.file.clone(), word: card.word?, seconds: card.seconds })
+        })
+        .collect()
 }
 
 fn keep_log(shared: &Shared, job: &Job) {

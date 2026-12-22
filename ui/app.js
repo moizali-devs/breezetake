@@ -37,14 +37,55 @@ function newCard(card) {
     name: make('span', { className: 'name', textContent: card.name, title: card.name }),
     facts: make('span', { className: 'facts' }),
     remove: make('button', { className: 'link', textContent: 'Remove', onclick: () => invoke('remove', { id: card.id }) }),
+    photos: make('div', { className: 'photos' }),
     state: make('div', { className: 'state' }),
     shown: '',
   };
   view.root = make('li', {}, view.thumb,
-    make('div', { className: 'body' }, make('div', { className: 'top' }, view.name, view.facts, view.remove), title, view.state));
+    make('div', { className: 'body' }, make('div', { className: 'top' }, view.name, view.facts, view.remove), title, view.photos, view.state));
+  view.root.dataset.id = card.id;
   $('cards').append(view.root);
   fit();
   return view;
+}
+
+// Photos. Their small pictures are fetched once and used on the card and beside the words.
+const pictures = new Map();
+function photoTile(id, photo) {
+  const tile = make('span', { className: `photo ${photo.status}`, title: photo.name });
+  if (photo.status !== 'ready') { tile.textContent = photo.status === 'opening' ? '' : '!'; return tile; }
+  if (!pictures.has(photo.id)) pictures.set(photo.id, invoke('photo_picture', { id, photo: photo.id }));
+  pictures.get(photo.id).then((url) => { if (url) tile.style.backgroundImage = `url(${url})`; });
+  return tile;
+}
+function takeAway(id, photo) {
+  const off = make('button', { className: 'off', textContent: '\u00d7', onclick: () => invoke('remove_photo', { id, photo: photo.id }) });
+  off.setAttribute('aria-label', `Remove ${photo.name}`);
+  return off;
+}
+const addPhotos = (id) => make('button', { className: 'link', textContent: 'Add photos', onclick: () => invoke('pick_photos', { id }) });
+// Once the words are checked and the video is being drawn, its photos stay as they are.
+const locked = (card) => ['waiting', 'working'].includes(card.status) && card.cut_us !== null;
+
+function showPhotos(view, card) {
+  if (card.status !== 'done') view.made = card.photos.map((photo) => photo.id);
+  const key = JSON.stringify([card.photos.map((photo) => [photo.id, photo.status]), card.status, locked(card)]);
+  if (key === view.photosShown) return;
+  view.photosShown = key;
+  const bad = card.photos.find((photo) => photo.status === 'unusable');
+  const fresh = card.photos.some((photo) => !view.made.includes(photo.id));
+  const hint = bad ? `${bad.name}: ${bad.error}`
+    : card.status === 'done' && fresh ? 'Press Make again to put it in the video.'
+    : card.status === 'ready' && card.photos.length ? 'After the cut, you click the word where each one appears.' : '';
+  view.photos.hidden = card.status === 'unusable' || (locked(card) && !card.photos.length);
+  view.photos.replaceChildren(
+    ...card.photos.map((photo) => {
+      const tile = photoTile(card.id, photo);
+      if (!locked(card)) tile.append(takeAway(card.id, photo));
+      return tile;
+    }),
+    ...(locked(card) ? [] : [addPhotos(card.id)]),
+    make('small', { className: bad ? 'bad' : '', textContent: hint }));
 }
 
 const button = (text, onclick, className = 'quiet') => make('button', { className, textContent: text, onclick });
@@ -52,7 +93,8 @@ const say = (text, className = '') => make('div', { className: `say ${className}
 
 function showState(view, card) {
   const { id, status } = card;
-  const key = [status, card.stage, card.error, card.cut_us].join('|');
+  const photos = card.photos.length > 0;
+  const key = [status, card.stage, card.error, card.cut_us, photos].join('|');
   if (key !== view.shown) {
     view.shown = key;
     const parts = {
@@ -65,8 +107,8 @@ function showState(view, card) {
         words.append(make('div', { className: 'bar' }, view.bar));
         return [words, button('Stop', () => invoke('cancel', { id }))];
       },
-      checking: () => [say('Ready for you to check the words'), button('Stop', () => invoke('cancel', { id })),
-        button('Check the words', () => openChecker(id), 'go')],
+      checking: () => [say(photos ? 'Ready for you to place the photos' : 'Ready for you to check the words'),
+        button('Stop', () => invoke('cancel', { id })), button(photos ? 'Place the photos' : 'Check the words', () => openChecker(id), 'go')],
       done: () => [
         say(card.clip && card.cut_us ? `Done. ${time(card.clip.duration_us)} is now ${time(card.cut_us)}` : 'Done', 'good'),
         button('Make again', () => invoke('start', { id })),
@@ -81,7 +123,9 @@ function showState(view, card) {
   if (status === 'working' && view.bar) view.bar.style.width = `${card.progress * 100}%`;
 }
 
+let shownCards = [];
 function show({ setup, cards: list }) {
+  shownCards = list;
   const failed = setup.status === 'failed';
   $('setup').hidden = setup.status === 'ready';
   $('setup').classList.toggle('failed', failed);
@@ -105,7 +149,10 @@ function show({ setup, cards: list }) {
       view.asked = true;
       invoke('picture', { id: card.id }).then((url) => { if (url) view.thumb.style.backgroundImage = `url(${url})`; });
     }
+    showPhotos(view, card);
     showState(view, card);
+    if (card.status !== 'checking') drafts.delete(card.id);
+    if (card.id === checker.id) showTray(card);
   }
 
   const ready = list.filter((card) => card.status === 'ready').length;
@@ -113,7 +160,7 @@ function show({ setup, cards: list }) {
   const checks = list.filter((card) => card.status === 'checking').length;
   $('go').disabled = ready === 0;
   $('go').textContent = ready > 1 ? `Make my ${ready} videos` : 'Make my video';
-  $('summary').textContent = [
+  $('summary').textContent = note || [
     busy && `${busy} being made`,
     checks && `${checks} waiting for you`,
   ].filter(Boolean).join(', ') || (list.length ? '' : 'Your original videos are never changed.');
@@ -123,11 +170,16 @@ function show({ setup, cards: list }) {
 // One update at a time, and one more when something changed meanwhile.
 let asking = false;
 let again = false;
-async function refresh() {
-  if (asking) { again = true; return; }
+let note = '';
+let asked = null;
+function refresh() {
+  if (asking) { again = true; return asked; }
   asking = true;
-  do { again = false; show(await invoke('view')); } while (again);
-  asking = false;
+  asked = (async () => {
+    do { again = false; show(await invoke('view')); } while (again);
+    asking = false;
+  })();
+  return asked;
 }
 
 // Options.
@@ -163,25 +215,76 @@ $('add-word').onsubmit = (event) => {
 $('folder').onclick = () => invoke('pick_folder');
 
 // Checking the words.
-const checker = { id: null, words: [], fixes: {} };
+const checker = { id: null, words: [], fixes: {}, spots: [], photos: [], held: null, trayShown: '' };
+// Corrections are kept when the person closes the words and comes back.
+const drafts = new Map();
 async function openChecker(id) {
-  Object.assign(checker, { id, words: await invoke('words', { id }), fixes: {} });
+  if (!drafts.has(id)) drafts.set(id, {});
+  Object.assign(checker, { id, words: await invoke('words', { id }), fixes: drafts.get(id), spots: [], photos: [], held: null, trayShown: '' });
   const paragraphs = [make('p')];
   let sentences = 0;
   checker.words.forEach((word, i) => {
-    paragraphs.at(-1).append(wordButton(i), ' ');
+    checker.spots.push(make('span', {}, wordButton(i)));
+    paragraphs.at(-1).append(checker.spots[i], ' ');
     if (/[.!?\u2026]["\u201d]?$/.test(word.text) && ++sentences % 3 === 0) paragraphs.push(make('p'));
   });
   $('text').replaceChildren(...paragraphs);
   $('text').scrollTop = 0;
+  await refresh();
   showFixed();
-  $('checker').showModal();
+  if (checker.id === id && !$('checker').open) $('checker').showModal();
+}
+// The photos above the words, and a small copy of each in front of its word.
+function showTray(card) {
+  const isNew = (photo) => !checker.photos.some((old) => old.id === photo.id);
+  const next = card.photos.find((photo) => isNew(photo) && photo.status !== 'unusable' && photo.word === null);
+  checker.photos = card.photos;
+  if (!card.photos.some((photo) => photo.id === checker.held && photo.status !== 'unusable')) checker.held = null;
+  checker.held ??= next ? next.id : null;
+  const key = JSON.stringify([card.photos, checker.held, checker.fixes]);
+  if (key === checker.trayShown) return;
+  checker.trayShown = key;
+  const some = card.photos.length > 0;
+  $('checker-title').textContent = some ? 'Place your photos and check the words' : 'Check the words';
+  $('photo-help').hidden = !some;
+  $('text').classList.toggle('placing', checker.held !== null);
+  const hold = (photo) => { checker.held = checker.held === photo.id ? null : photo.id; showTray(card); };
+  $('tray').replaceChildren(...card.photos.map((photo) => {
+    if (photo.status === 'unusable') {
+      return make('div', { className: 'placed' }, photoTile(card.id, photo), make('small', { className: 'bad', textContent: photo.error }), takeAway(card.id, photo));
+    }
+    const held = photo.id === checker.held;
+    const where = photo.word === null ? (held ? 'Now click its word' : 'No word yet')
+      : held ? 'Click its new word' : `On \u201c${checker.fixes[photo.word] || checker.words[photo.word].text}\u201d`;
+    const pick = make('button', { className: 'pick', onclick: () => hold(photo) }, photoTile(card.id, photo), make('b', { textContent: where }));
+    pick.setAttribute('aria-pressed', held);
+    pick.setAttribute('aria-label', `${photo.name}. ${where}`);
+    const stay = make('select', { onchange: (event) => invoke('place_photo', { id: card.id, photo: photo.id, word: photo.word, seconds: Number(event.target.value) }) },
+      ...[2, 3, 5, 8].map((s) => make('option', { value: s, textContent: `${s} seconds`, selected: s === photo.seconds })));
+    stay.setAttribute('aria-label', `How long ${photo.name} stays`);
+    return make('div', { className: `placed ${held ? 'held' : ''}` }, pick, stay, takeAway(card.id, photo));
+  }), addPhotos(card.id));
+  document.querySelectorAll('#text .pin').forEach((pin) => pin.remove());
+  for (const photo of card.photos.filter((photo) => photo.word !== null && photo.status !== 'unusable')) {
+    const pin = make('button', { className: 'pin', title: 'Click to move this photo', onclick: () => hold(photo) }, photoTile(card.id, photo));
+    pin.setAttribute('aria-label', `${photo.name}, click to move`);
+    checker.spots[photo.word].querySelector(':scope > :last-child').before(pin);
+  }
+  showFixed();
+}
+async function placeHeld(word) {
+  const photo = checker.photos.find((one) => one.id === checker.held);
+  const next = checker.photos.find((one) => one.id !== photo.id && one.word === null && one.status !== 'unusable');
+  checker.held = next ? next.id : null;
+  await invoke('place_photo', { id: checker.id, photo: photo.id, word, seconds: photo.seconds });
+  refresh();
 }
 function wordButton(i) {
   const { text, sure } = checker.words[i];
   const fix = checker.fixes[i];
   const kind = fix === undefined ? (sure < 0.65 ? 'unsure' : '') : fix ? 'changed' : 'hidden';
-  return make('button', { textContent: fix || text, className: kind, onclick: (event) => editWord(i, event.currentTarget) });
+  return make('button', { textContent: fix || text, className: kind, 
+    onclick: (event) => (checker.held === null ? editWord(i, event.currentTarget) : placeHeld(i)) });
 }
 function editWord(i, from) {
   const input = make('input', { value: from.classList.contains('hidden') ? '' : from.textContent, maxLength: 60 });
@@ -196,6 +299,7 @@ function editWord(i, from) {
     else if (keep) checker.fixes[i] = text;
     const word = wordButton(i);
     input.replaceWith(word);
+    refresh();
     showFixed();
     return word;
   };
@@ -212,7 +316,12 @@ function editWord(i, from) {
 }
 function showFixed() {
   const count = Object.keys(checker.fixes).length;
-  $('fixed').textContent = count ? `${count} ${count === 1 ? 'word' : 'words'} changed` : '';
+  const loose = checker.photos.filter((photo) => photo.word === null && photo.status !== 'unusable').length;
+  $('fixed').textContent = [
+    loose && `${loose} ${loose === 1 ? 'photo has' : 'photos have'} no word yet and will be left out`,
+    count && `${count} ${count === 1 ? 'word' : 'words'} changed`,
+  ].filter(Boolean).join(', ');
+  $('finish').disabled = checker.photos.some((photo) => photo.status === 'opening');
 }
 $('later').onclick = () => $('checker').close();
 $('finish').onclick = () => {
@@ -228,7 +337,36 @@ $('about-open').onclick = () => $('about').showModal();
 $('about-close').onclick = () => $('about').close();
 
 listen('changed', refresh);
-listen('dragging', ({ payload }) => document.body.classList.toggle('dragging', payload));
+// Files over the window: videos go anywhere, photos onto the video they belong to.
+let photosOver = false;
+const takes = (id) => { const card = shownCards.find((one) => one.id === id); return card && card.status !== 'unusable' && !locked(card); };
+function cardAt([x, y]) {
+  if (checker.id !== null) return checker.id;
+  const id = Number(document.elementFromPoint(x, y)?.closest('.cards li')?.dataset.id);
+  if (id) return takes(id) ? id : null;
+  const open = shownCards.filter((card) => takes(card.id));
+  return shownCards.length === 1 && open.length === 1 ? open[0].id : null;
+}
+function aim(at) {
+  const id = photosOver && at ? cardAt(at) : null;
+  for (const [one, view] of cards) view.root.classList.toggle('target', one === id);
+}
+function drag(files) {
+  document.body.classList.toggle('dragging', !!files?.videos);
+  photosOver = !!files?.photos.length;
+  aim(files?.at);
+}
+async function dropPhotos({ photos, at }) {
+  await refresh();
+  const id = cardAt(at);
+  if (id !== null && await invoke('add_photos', { id, paths: photos })) return;
+  note = shownCards.length ? 'Drop the photos on the video they belong to.' : 'Add your video first, then drop the photos on it.';
+  refresh();
+  setTimeout(() => { note = ''; refresh(); }, 6000);
+}
+listen('dragging', ({ payload }) => drag(payload));
+listen('dragged', ({ payload }) => aim(payload));
+listen('photos-dropped', ({ payload }) => dropPhotos(payload));
 listen('settings', ({ payload }) => { settings = payload; showSettings(); });
 settings = undefined;
 invoke('settings').then((saved) => { settings = saved; showSettings(); });

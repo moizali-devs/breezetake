@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use talking_cut_pipeline::engine::EngineConfig;
-use talking_cut_pipeline::queue::{Queue, Status, View};
+use talking_cut_pipeline::photos;
+use talking_cut_pipeline::queue::{PhotoStatus, Queue, Status, View};
 use talking_cut_pipeline::settings::Settings;
-use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, RunEvent, State, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
 
@@ -33,6 +34,35 @@ fn view(app: State<App>) -> View {
 #[tauri::command]
 fn picture(app: State<App>, id: u64) -> Option<String> {
     app.queue.picture(id)
+}
+
+#[tauri::command]
+fn photo_picture(app: State<App>, id: u64, photo: u64) -> Option<String> {
+    app.queue.photo_picture(id, photo)
+}
+
+#[tauri::command]
+fn add_photos(app: State<App>, id: u64, paths: Vec<PathBuf>) -> bool {
+    app.queue.add_photos(id, paths)
+}
+
+#[tauri::command]
+fn remove_photo(app: State<App>, id: u64, photo: u64) {
+    app.queue.remove_photo(id, photo);
+}
+
+#[tauri::command]
+fn place_photo(app: State<App>, id: u64, photo: u64, word: Option<usize>, seconds: u32) {
+    app.queue.place_photo(id, photo, word, seconds);
+}
+
+#[tauri::command]
+fn pick_photos(handle: AppHandle, id: u64) {
+    let picked = handle.clone();
+    handle.dialog().file().add_filter("Photos", &photos::TYPES).set_title("Choose photos").pick_files(move |files| {
+        let paths = files.into_iter().flatten().filter_map(|file| file.into_path().ok()).collect();
+        picked.state::<App>().queue.add_photos(id, paths);
+    });
 }
 
 #[tauri::command]
@@ -116,16 +146,63 @@ fn reveal(handle: AppHandle, app: State<App>, id: u64) -> bool {
     handle.opener().reveal_item_in_dir(file).is_ok()
 }
 
-/// Gives every video `title` and starts them once they are open.
-fn press_start(handle: &AppHandle, title: &str) {
+/// Files over the window, and where on the page they are.
+#[derive(Clone, serde::Serialize)]
+struct Dragged {
+    photos: Vec<PathBuf>,
+    videos: bool,
+    at: (f64, f64),
+}
+
+impl Dragged {
+    fn new(window: &Window, paths: &[PathBuf], position: &PhysicalPosition<f64>) -> Self {
+        let photos: Vec<_> = paths.iter().filter(|path| photos::is_photo(path)).cloned().collect();
+        Self { videos: photos.len() < paths.len(), photos, at: spot(window, position) }
+    }
+}
+
+/// The place on the page. macOS gives it in points already, whatever the type says; Windows in pixels.
+fn spot(window: &Window, position: &PhysicalPosition<f64>) -> (f64, f64) {
+    let scale = if cfg!(target_os = "macos") { 1.0 } else { window.scale_factor().unwrap_or(1.0) };
+    (position.x / scale, position.y / scale)
+}
+
+/// Gives every video `title` and starts them once they are open. `photos` go to the first video, spread over its words.
+fn press_start(handle: &AppHandle, title: &str, photos: Vec<PathBuf>) {
     let app = handle.state::<App>();
     loop {
         std::thread::sleep(Duration::from_millis(500));
         let cards = app.queue.view().cards;
         if !cards.is_empty() && cards.iter().all(|card| card.status != Status::Opening) {
             cards.iter().for_each(|card| app.queue.set_title(card.id, title.to_owned()));
+            let first = cards[0].id;
+            let placing = !photos.is_empty();
+            app.queue.add_photos(first, photos);
             let settings = app.settings.lock().unwrap().clone();
-            return app.queue.start(None, &settings);
+            app.queue.start(None, &settings);
+            if placing {
+                place_evenly(&app.queue, first);
+            }
+            return;
+        }
+    }
+}
+
+fn place_evenly(queue: &Queue, id: u64) {
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let Some(card) = queue.view().cards.into_iter().find(|card| card.id == id) else { return };
+        let opening = card.photos.iter().any(|photo| photo.status == PhotoStatus::Opening);
+        match card.status {
+            Status::Checking if !opening => {
+                let words = queue.words(id).len();
+                for (i, photo) in card.photos.iter().enumerate() {
+                    queue.place_photo(id, photo.id, Some(words * i / card.photos.len()), photo.seconds);
+                }
+                return queue.words_checked(id, HashMap::new());
+            }
+            Status::Done | Status::Failed | Status::Unusable => return,
+            _ => {}
         }
     }
 }
@@ -167,21 +244,36 @@ fn main() {
                 let _ = handle.emit("changed", ());
             });
             // Videos named on the command line are added like dropped ones.
-            queue.add(std::env::args_os().skip(1).map(PathBuf::from).filter(|path| path.is_file()).collect());
+            let named = std::env::args_os().skip(1).map(PathBuf::from).filter(|path| path.is_file());
+            let (photos, videos): (Vec<_>, Vec<_>) = named.partition(|path| photos::is_photo(path));
+            queue.add(videos);
             tauri.manage(App { queue, settings: Mutex::new(settings), settings_file });
-            // The test of the packaged app (scripts/test-mac.sh) has nobody to press the button.
+            // The test of the packaged app (tests/mac/test.sh) has nobody to press the button.
             if let Ok(title) = std::env::var("TALKING_CUT_START") {
                 let handle = tauri.handle().clone();
-                std::thread::spawn(move || press_start(&handle, &title));
+                std::thread::spawn(move || press_start(&handle, &title, photos));
             }
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => drop(window.emit("dragging", true)),
-            WindowEvent::DragDrop(DragDropEvent::Leave) => drop(window.emit("dragging", false)),
-            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-                let _ = window.emit("dragging", false);
-                window.state::<App>().queue.add(paths.clone());
+            WindowEvent::DragDrop(DragDropEvent::Enter { paths, position }) => {
+                let _ = window.emit("dragging", Dragged::new(window, paths, position));
+            }
+            WindowEvent::DragDrop(DragDropEvent::Over { position }) => {
+                let _ = window.emit("dragged", spot(window, position));
+            }
+            WindowEvent::DragDrop(DragDropEvent::Leave) => drop(window.emit("dragging", ())),
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
+                let dragged = Dragged::new(window, paths, position);
+                let videos: Vec<_> = paths.iter().filter(|path| !photos::is_photo(path)).cloned().collect();
+                let _ = window.emit("dragging", ());
+                if !videos.is_empty() {
+                    window.state::<App>().queue.add(videos);
+                }
+                // Which card they fell on is for the page to say.
+                if !dragged.photos.is_empty() {
+                    let _ = window.emit("photos-dropped", dragged);
+                }
             }
             WindowEvent::CloseRequested { api, .. } if window.state::<App>().queue.busy() => {
                 api.prevent_close();
@@ -203,6 +295,11 @@ fn main() {
             view,
             picture,
             set_title,
+            photo_picture,
+            add_photos,
+            remove_photo,
+            place_photo,
+            pick_photos,
             start,
             cancel,
             remove,
