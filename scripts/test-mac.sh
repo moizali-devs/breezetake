@@ -45,7 +45,7 @@ shot() { screencapture -x "$out/$1.png" || note "no screenshot: $1"; }
 launch() { # <data folder> <title> <files...>
   local data=$1 title=$2; shift 2
   mkdir -p "$data/finished"; echo "{\"folder\":\"$data/finished\"}" > "$data/settings.json"
-  open -n -a "$app" --env TALKING_CUT_DATA="$data" --env TALKING_CUT_START="$title" \
+  open -n -a "$app" --env TALKING_CUT_DATA="$data" ${title:+--env TALKING_CUT_START="$title"} \
     --stdout "$data/app.out" --stderr "$data/app.err" ${1:+--args "$@"}
 }
 window_up() { pgrep -f "$exe" >/dev/null; }
@@ -79,14 +79,16 @@ mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/fi
 cp "$in/talk.mov" "$work/Dragged in.mov"
 launch "$work/drop" ""; sleep 8
 if swift "$here/drag-file.swift" "$work/Dragged in.mov" "Talking Cut" 2>&1 | tee "$out/drag.txt"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
-sleep 2; shot 3-after-drop
-if finished "$work/drop" 1 400; then pass "the dropped video was made: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
-shot 4-drop-finished
+sleep 4; shot 3-after-drop
+swift "$here/drag-file.swift" click "Talking Cut" | tee -a "$out/drag.txt"
+sleep 3; shot 4-after-click
+if finished "$work/drop" 1 200; then pass "the dropped video was made after a click on the button: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
+shot 5-drop-finished
 pkill -f "$exe"; sleep 2
 
 # What a downloaded copy meets: the Mac should refuse it until Open Anyway.
 xattr -w -r com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$app"
 note "Gatekeeper: $(spctl --assess --type execute -vv "$app" 2>&1 | tr '\n' ' ')"
-(open -a "$app" 2>&1 | head -2) & sleep 8; shot 5-downloaded-copy-blocked
+(open -a "$app" 2>&1 | head -2) & sleep 8; shot 6-downloaded-copy-blocked
 rm -f "$out/engine-now.log"
 exit $bad

@@ -1,5 +1,6 @@
 // Drags a file onto another app's window the way a person does: a small window of its own starts a real drag, and
-// mouse events carry it over. Used by scripts/test-mac.sh: `swift drag-file.swift <file> <app name>`.
+// mouse events carry it over. With `click` for the file it presses "Make my video" instead. Used by
+// scripts/test-mac.sh: `swift drag-file.swift <file or click> <app name>`.
 import AppKit
 
 let file = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -27,19 +28,29 @@ let sizes = windows.filter { $0[kCGWindowOwnerName as String] as? String == owne
 guard let target = sizes.max(by: { $0.width * $0.height < $1.width * $1.height }) else { print("no window of \(owner)"); exit(2) }
 print("target \(target), may post events: \(CGPreflightPostEventAccess())")
 
+func post(_ type: CGEventType, _ at: CGPoint) {
+    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+}
+if CommandLine.arguments[1] == "click" {
+    let button = CGPoint(x: target.maxX - 98, y: target.maxY - 37)
+    post(.mouseMoved, button); usleep(300_000)
+    post(.leftMouseDown, button); usleep(100_000)
+    post(.leftMouseUp, button); usleep(300_000)
+    print("clicked \(button)")
+    exit(0)
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let window = NSWindow(contentRect: NSRect(x: 10, y: 10, width: 80, height: 80), styleMask: .borderless, backing: .buffered, defer: false)
+let height = NSScreen.screens[0].frame.height
+// Over the options, clear of the Dock and the menu bar.
+let from = CGPoint(x: target.maxX - 100, y: target.minY + 250)
+let window = NSWindow(contentRect: NSRect(x: from.x - 40, y: height - from.y - 40, width: 80, height: 80), styleMask: .borderless, backing: .buffered, defer: false)
 window.level = .floating
 window.contentView = Source()
 window.orderFrontRegardless()
 
-let height = NSScreen.screens[0].frame.height
-let from = CGPoint(x: 50, y: height - 50)
 let to = CGPoint(x: target.minX + target.width * 0.35, y: target.minY + target.height * 0.45)
-func post(_ type: CGEventType, _ at: CGPoint) {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
-}
 DispatchQueue.global().async {
     sleep(2)
     post(.mouseMoved, from); usleep(300_000)
