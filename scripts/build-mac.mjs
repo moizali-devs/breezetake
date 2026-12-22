@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds "Talking Cut" for Apple Silicon and puts it in a disk image: `node scripts/build-mac.mjs` on a Mac set up as
+// Builds "Breezetake" for Apple Silicon and puts it in a disk image: `node scripts/build-mac.mjs` on a Mac set up as
 // README.md says. The app is signed ad hoc, not by an Apple developer account. Beside the image go this program's
 // source and a list of where every bundled library came from, which have to travel with it (README.md, Licence).
 import { execFileSync, spawnSync } from 'node:child_process';

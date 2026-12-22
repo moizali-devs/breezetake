@@ -1,189 +1,707 @@
 // The window. What a video goes through is decided in crates/pipeline; this only shows it and passes clicks on.
-const { invoke } = window.__TAURI__.core;
+const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 const mac = navigator.userAgent.includes('Mac');
+document.documentElement.classList.toggle('mac', mac);
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const make = (tag, set = {}, ...inside) => {
   const element = Object.assign(document.createElement(tag), set);
   element.append(...inside);
   return element;
 };
-
-// Loud bars and hushed ones, like a sentence with pauses.
-for (const h of [22, 46, 70, 40, 58, 26, 0, 0, 0, 0, 34, 78, 52, 66, 30, 0, 0, 0, 48, 72, 36, 60, 24]) {
-  $('wave').append(make('i', { className: h ? '' : 'hush', style: h ? `height:${h}px` : '' }));
-}
+const icon = (name) => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+};
+const button = (text, onclick, className = '') => make('button', { className: `button ${className}`, textContent: text, onclick });
+const spring = getComputedStyle(document.documentElement).getPropertyValue('--spring');
+const settle = { duration: 500, easing: spring.slice(spring.indexOf('linear(')) };
 
 const time = (us) => {
-  const seconds = Math.round(us / 1e6);
+  const seconds = Math.max(0, Math.round(us / 1e6));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 const size = ({ width, height, fps }) => {
   const short = Math.min(width, height);
   return `${short >= 2160 ? '4K' : `${short}p`}, ${fps} fps`;
 };
+const several = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const making = (card) => ['waiting', 'working'].includes(card.status);
+// Once the words are checked and the video is being drawn, its photos stay as they are.
+const locked = (card) => making(card) && card.cut_us !== null;
 
-// Cards stay the same elements from one update to the next, so a title being typed is never disturbed.
-const cards = new Map();
+let view = { setup: { status: 'ready' }, cards: [] };
+let settings = null;
+let chosen = null;
+const current = () => view.cards.find((card) => card.id === chosen);
 
-function newCard(card) {
-  const title = make('textarea', { rows: 1, maxLength: 120, placeholder: 'Type a title, or leave it empty', value: card.title });
-  title.setAttribute('aria-label', `Title for ${card.name}`);
-  const fit = () => { title.style.height = 'auto'; title.style.height = `${title.scrollHeight + 2}px`; };
-  title.addEventListener('input', () => { fit(); invoke('set_title', { id: card.id, title: title.value }); });
-  const view = {
-    title, fit,
-    thumb: make('div', { className: 'thumb' }),
-    name: make('span', { className: 'name', textContent: card.name, title: card.name }),
-    facts: make('span', { className: 'facts' }),
-    remove: make('button', { className: 'link', textContent: 'Remove', onclick: () => invoke('remove', { id: card.id }) }),
-    photos: make('div', { className: 'photos' }),
-    state: make('div', { className: 'state' }),
-    shown: '',
-  };
-  view.root = make('li', {}, view.thumb,
-    make('div', { className: 'body' }, make('div', { className: 'top' }, view.name, view.facts, view.remove), title, view.photos, view.state));
-  view.root.dataset.id = card.id;
-  $('cards').append(view.root);
-  fit();
-  return view;
+// ---- The video on the stage -------------------------------------------------------------------------------------
+// It plays the original with the title, captions and photos drawn over it, and leaves out what was cut as soon as that
+// is known. A finished video plays as it is. Times are microseconds; `at` is a time of what is being played.
+const film = { id: null, mode: '', at: 0, long: 1, fresh: true, kept: [], plan: null, sources: {}, playing: false, asked: '' };
+const video = $('film');
+const phone = $('phone');
+
+const toSource = (at) => {
+  if (film.mode !== 'cut') return at;
+  let before = 0;
+  for (const [from, long] of film.kept) {
+    if (at < before + long) return from + at - before;
+    before += long;
+  }
+  const last = film.kept.at(-1);
+  return last[0] + last[1];
+};
+// Where a time of the original is in the cut video, and whether it was cut out.
+const toCut = (source) => {
+  let before = 0;
+  for (const [from, long] of film.kept) {
+    if (source < from) return { at: before, next: from };
+    if (source < from + long) return { at: before + source - from };
+    before += long;
+  }
+  return { at: before, over: true };
+};
+
+function modeOf(card) {
+  if (card.status === 'done') return document.querySelector('[name=versus]:checked').value === 'before' ? 'before' : 'after';
+  return card.kept.length ? 'cut' : 'whole';
 }
 
-// Photos. Their small pictures are fetched once and used on the card and beside the words.
+async function showFilm(card) {
+  const mode = modeOf(card);
+  const key = [card.id, mode, card.status === 'done' && card.output, card.kept.length].join();
+  if (key === film.key) return;
+  const same = film.id === card.id;
+  const was = film.mode;
+  const source = same ? toSource(film.at) : 0;
+  film.key = key;
+  pause();
+  Object.assign(film, { id: card.id, mode, kept: card.kept });
+  film.long = mode === 'cut' || mode === 'after' ? card.cut_us : card.clip.duration_us;
+  if (!same) {
+    film.at = Math.min(card.clip.duration_us / 4, 2e6);
+    film.fresh = true;
+    film.plan = null;
+    phone.classList.remove('finished', 'dead');
+    $('poster').removeAttribute('src');
+    $('glow').removeAttribute('src');
+    picture(card.id).then((url) => {
+      if (film.id !== card.id || !url) return;
+      $('poster').src = url;
+      $('glow').src = url;
+      for (const look of document.querySelectorAll('.look')) look.style.backgroundImage = `url(${url})`;
+    });
+  } else if (was !== mode) {
+    film.at = mode === 'cut' || (mode === 'after' && was === 'before') ? toCut(source).at
+      : mode === 'before' && was === 'after' ? sourceOf(film.at) : film.at;
+    film.at = Math.min(film.at, film.long - 1);
+  }
+  draw();
+  const [original, finished] = await invoke('films', { id: card.id });
+  if (film.key !== key) return;
+  const file = mode === 'after' ? finished : original;
+  if (!file) { phone.classList.add('dead'); video.removeAttribute('src'); video.classList.remove('ready'); return; }
+  const url = convertFileSrc(file);
+  if (film.url === url && video.src) { seek(film.at); return; }
+  film.url = url;
+  phone.classList.remove('dead');
+  // The last picture stays until the new one is there.
+  if (!same) video.classList.remove('ready');
+  video.src = url;
+  video.load();
+}
+const sourceOf = (at) => {
+  const mode = film.mode;
+  film.mode = 'cut';
+  const source = toSource(at);
+  film.mode = mode;
+  return source;
+};
+video.onloadedmetadata = () => { video.currentTime = toSource(film.at) / 1e6; };
+video.onseeked = () => video.classList.add('ready');
+video.onloadeddata = () => { if (Math.abs(video.currentTime - toSource(film.at) / 1e6) < 0.2) video.classList.add('ready'); };
+// A film this window cannot play still has its picture, and everything else goes on working.
+video.onerror = () => { if (video.hasAttribute('src')) { video.classList.remove('ready'); phone.classList.add('dead'); pause(); } };
+video.onended = () => stopAtEnd();
+
+function seek(at) {
+  film.at = Math.max(0, Math.min(at, film.long - 1));
+  if (video.readyState) video.currentTime = toSource(film.at) / 1e6;
+  draw();
+}
+function stopAtEnd() {
+  pause();
+  film.fresh = true;
+  seek(0);
+}
+async function play() {
+  if (phone.classList.contains('dead') || !video.readyState) return;
+  if (film.fresh) { film.fresh = false; seek(0); }
+  film.playing = true;
+  phone.classList.add('playing');
+  $('play').setAttribute('aria-label', 'Pause');
+  try { await video.play(); } catch { pause(); }
+  requestAnimationFrame(follow);
+}
+function pause() {
+  film.playing = false;
+  phone.classList.remove('playing');
+  $('play').setAttribute('aria-label', 'Play');
+  video.pause();
+}
+function follow() {
+  if (!film.playing) return;
+  if (!video.seeking) {
+    const source = video.currentTime * 1e6;
+    if (film.mode === 'cut') {
+      const place = toCut(source);
+      if (place.over) { stopAtEnd(); return; }
+      if (place.next !== undefined && place.next - source > 40000) video.currentTime = place.next / 1e6 + 0.001;
+      film.at = place.at;
+    } else film.at = source;
+    draw();
+  }
+  requestAnimationFrame(follow);
+}
+// While it plays, the button shows only for a moment after the pointer moved.
+let sleeps;
+phone.onpointermove = () => { phone.classList.add('awake'); clearTimeout(sleeps); sleeps = setTimeout(() => phone.classList.remove('awake'), 1200); };
+phone.onpointerleave = () => phone.classList.remove('awake');
+$('play').onclick = () => (film.playing ? pause() : play());
+phone.onclick = (event) => { if (event.target.closest('#play')) return; if (film.playing) pause(); else play(); };
+for (const input of document.querySelectorAll('[name=versus]')) input.onchange = () => { const card = current(); if (card) { showFilm(card); showStrip(card); } };
+
+// Words, photo and position for the present moment.
+const scaled = (element, text, wide) => {
+  element.style.scale = '';
+  if (text && element.offsetWidth > wide * film.unit) element.style.scale = wide * film.unit / element.offsetWidth;
+};
+function letters(element, text, look) {
+  const key = text ? JSON.stringify([text, look]) : '';
+  if (element.shown === key) return;
+  element.shown = key;
+  element.textContent = text ? text.text : '';
+  if (!text) return;
+  element.classList.toggle('box', look === 'box');
+  element.classList.toggle('quiet', look === 'quiet');
+  for (const [name, value] of Object.entries({ size: text.size, weight: text.weight, outline: text.outline })) element.style.setProperty(`--${name}`, value);
+  element.style.top = `${text.y * 100}%`;
+  scaled(element, text, element.id === 'title-words' ? 900 : 763);
+}
+function draw() {
+  const { plan, at } = film;
+  const over = plan && film.mode !== 'after' && film.mode !== 'before';
+  letters($('title-words'), over ? plan.title : null, plan?.look);
+  $('title-words').style.opacity = over && plan.title_until_us && at >= plan.title_until_us && !film.fresh ? 0 : 1;
+  let line = null;
+  if (over && film.mode === 'whole') line = plan.caption;
+  if (over && film.mode === 'cut') {
+    const said = plan.lines.find((one) => at < one.end_us && at >= one.start_us - (film.playing ? 0 : 300000));
+    if (said) line = { ...plan.caption, text: said.text };
+  }
+  letters($('caption-words'), line, plan?.look);
+  const photo = over ? plan.photos.find((one) => at >= one.start_us && at < one.end_us) : null;
+  const pop = $('pop');
+  if (photo) {
+    if (pop.photo !== photo.id) { pop.photo = photo.id; photoFile(film.id, photo.id, pop); }
+    Object.assign(pop.style, { top: `${photo.y * 100}%`, width: `${photo.width * 100}%`, height: `${photo.height * 100}%` });
+    pop.style.setProperty('--round', Math.min(photo.width * phone.clientWidth, photo.height * phone.clientHeight) / film.unit * 0.025);
+  }
+  pop.classList.toggle('on', !!photo);
+  const share = film.mode === 'before' || film.mode === 'whole' ? at / film.long : at / film.long * strip.closedShare;
+  $('head').style.transform = `translateX(${Math.min(1, share) * strip.wide}px)`;
+  $('now').textContent = time(at);
+  $('track').setAttribute('aria-valuemax', Math.round(film.long / 1e6));
+  $('track').setAttribute('aria-valuenow', Math.round(at / 1e6));
+  $('track').setAttribute('aria-valuetext', time(at));
+  follow.word?.(at);
+}
+
+// What to draw: asked again whenever the title, an option, a word or a photo changes. The newest answer counts.
+const drafts = new Map();
+let planAsked = 0;
+async function plan() {
+  const id = chosen;
+  const turn = ++planAsked;
+  const found = id === null ? null : await invoke('preview', { id, fixes: drafts.get(id) ?? {} });
+  if (turn !== planAsked || film.id !== id) return;
+  film.plan = found;
+  draw();
+}
+
+// The video is as large as fits. When the room for it changes, it glides there.
+function fit(glide) {
+  const card = current();
+  const room = $('room').getBoundingClientRect();
+  if (!card?.clip || !room.width) return;
+  const shape = card.clip.width / card.clip.height;
+  const high = Math.min(room.height - 24, (room.width - 48) / shape);
+  const old = phone.getBoundingClientRect();
+  phone.style.height = `${high}px`;
+  phone.style.width = `${high * shape}px`;
+  film.unit = high * shape / (1080 * card.clip.width / Math.min(card.clip.width, card.clip.height));
+  phone.style.setProperty('--u', `${film.unit}px`);
+  for (const id of ['title-words', 'caption-words']) $(id).shown = null;
+  if (glide && old.width && !calm.matches) {
+    const now = phone.getBoundingClientRect();
+    const x = old.left + old.width / 2 - now.left - now.width / 2;
+    const y = old.top + old.height / 2 - now.top - now.height / 2;
+    if (Math.abs(x) + Math.abs(y) > 2) {
+      phone.animate([{ transform: `translate(calc(-50% + ${x}px), calc(-50% + ${y}px)) scale(${old.width / now.width})` }, { transform: 'translate(-50%, -50%)' }], settle);
+    }
+  }
+  draw();
+}
+
+// ---- The strip: the sound of the video, with its cuts -----------------------------------------------------------
+const strip = { wide: 0, closedShare: 1, key: '', sounds: new Map(), closed: new Map() };
+async function showStrip(card) {
+  const wide = $('track').clientWidth;
+  if (card.studied && !strip.sounds.has(card.id)) {
+    strip.sounds.set(card.id, []);
+    strip.sounds.set(card.id, await invoke('sound', { id: card.id }));
+    if (chosen !== card.id) return;
+  }
+  const sound = strip.sounds.get(card.id) ?? [];
+  const long = card.clip.duration_us;
+  const cut = card.kept.reduce((sum, [, some]) => sum + some, 0);
+  strip.wide = wide;
+  strip.closedShare = card.kept.length ? cut / long : 1;
+  const before = modeOf(card) === 'before';
+  $('total').textContent = time(card.kept.length && !before ? card.cut_us : long);
+  const gone = card.kept.length ? long - cut : 0;
+  const cuts = pausesOf(card);
+  $('gone').textContent = gone > 5e5 ? `${Math.round(gone / 1e6)} s gone` : '';
+  $('gone').classList.toggle('on', !before && gone / long * wide > 60);
+  const key = [card.id, wide, sound.length, card.kept.length, cut, matchMedia('(prefers-color-scheme: dark)').matches].join();
+  if (key !== strip.key) {
+    strip.key = key;
+    let at = 0;
+    let shift = 0;
+    const parts = [];
+    for (const [from, some] of card.kept.length ? card.kept : [[0, long]]) {
+      if (from > at) { parts.push([at, from - at, 0, true]); shift += from - at; }
+      parts.push([from, some, shift, false]);
+      at = from + some;
+    }
+    if (at < long && card.kept.length) parts.push([at, long - at, 0, true]);
+    $('pieces').replaceChildren(...parts.map(([from, some, moved, gap]) => piece(from, some, moved, gap, long, wide, sound)));
+  }
+  // The cuts are shown for a moment before they close, the first time.
+  const close = (yes) => {
+    $('strip').classList.toggle('closed', yes);
+    for (const one of $('pieces').children) one.style.transform = `translateX(${yes ? one.closed : one.open}px)`;
+    draw();
+  };
+  if (!card.kept.length || before) close(false);
+  else if (strip.closed.get(card.id) || !cuts) close(true);
+  else if (strip.closed.has(card.id)) close(false);
+  else {
+    strip.closed.set(card.id, false);
+    close(false);
+    setTimeout(() => { if (strip.closed.has(card.id)) strip.closed.set(card.id, true); if (chosen === card.id && current()?.kept.length) close(modeOf(current()) !== 'before'); }, calm.matches ? 0 : 1100);
+  }
+  pins(card);
+}
+const pausesOf = (card) => {
+  let at = 0;
+  let count = 0;
+  for (const [from, some] of card.kept) { if (from - at > 50000) count += 1; at = from + some; }
+  return count + (card.kept.length && card.clip.duration_us - at > 50000 ? 1 : 0);
+};
+function piece(from, some, moved, gap, long, wide, sound) {
+  const width = some / long * wide;
+  const element = make('div', { className: `piece ${gap ? 'gap' : ''}`, open: from / long * wide, closed: (from - moved) / long * wide });
+  // A hair of space shows where two stretches meet.
+  element.style.width = `${Math.max(1, width - (width > 4 && !gap ? 1.5 : 0))}px`;
+  element.style.transform = `translateX(${element.open}px)`;
+  if (!sound.length || width < 2) return element;
+  const canvas = make('canvas');
+  const dots = devicePixelRatio;
+  canvas.width = width * dots;
+  canvas.height = 32 * dots;
+  const pen = canvas.getContext('2d');
+  pen.scale(dots, dots);
+  pen.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(gap ? '--cut' : '--accent-ink');
+  const step = 4;
+  // Bars stand on one grid through the whole strip.
+  for (let x = Math.ceil(from / long * wide / step) * step - from / long * wide; x < width - 1; x += step) {
+    const a = Math.floor((from + x / wide * long) / long * sound.length);
+    const b = Math.max(a + 1, Math.floor((from + (x + step) / wide * long) / long * sound.length));
+    const loud = Math.max(...sound.slice(a, b), 0);
+    const high = Math.max(2, loud ** 1.6 * 26);
+    pen.beginPath();
+    pen.roundRect(x, 16 - high / 2, 2.2, high, 1.1);
+    pen.fill();
+  }
+  element.append(canvas);
+  return element;
+}
+function pins(card) {
+  const list = film.plan?.photos ?? [];
+  const show = card.kept.length && card.status === 'checking' ? list : [];
+  $('pins').replaceChildren(...show.map((photo) => {
+    const pin = make('i');
+    paint(pin, card.id, photo.id);
+    pin.style.transform = `translateX(${photo.start_us / card.clip.duration_us * strip.wide}px)`;
+    return pin;
+  }));
+}
+const track = $('track');
+let scrubbing = false;
+let resume = false;
+function scrub(event) {
+  const box = track.getBoundingClientRect();
+  const share = (event.clientX - box.left) / box.width / (['before', 'whole'].includes(film.mode) ? 1 : strip.closedShare);
+  film.fresh = false;
+  seek(Math.max(0, Math.min(1, share)) * film.long);
+}
+track.onpointerdown = (event) => { track.setPointerCapture(event.pointerId); scrubbing = true; resume = film.playing; pause(); scrub(event); };
+track.onpointermove = (event) => { if (scrubbing) scrub(event); };
+track.onpointerup = track.onpointercancel = () => { if (scrubbing && resume) play(); scrubbing = false; };
+track.onkeydown = (event) => {
+  const step = { ArrowRight: 1e6, ArrowUp: 1e6, ArrowLeft: -1e6, ArrowDown: -1e6 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  film.fresh = false;
+  seek(film.at + step);
+};
+
+// ---- Pictures ---------------------------------------------------------------------------------------------------
+// The engine writes a line of its own, 24 high, under every picture it gives.
+async function trimmed(asked) {
+  const url = await asked;
+  if (!url) return url;
+  const image = make('img', { src: url });
+  await image.decode();
+  const canvas = make('canvas', { width: image.naturalWidth, height: image.naturalHeight - 24 });
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
 const pictures = new Map();
+const picture = (id) => {
+  if (!pictures.has(id)) pictures.set(id, trimmed(invoke('picture', { id })));
+  return pictures.get(id);
+};
+const photoPictures = new Map();
+const photoPicture = (id, photo) => {
+  if (!photoPictures.has(photo)) photoPictures.set(photo, trimmed(invoke('photo_picture', { id, photo })));
+  return photoPictures.get(photo);
+};
+const paint = (element, id, photo) => photoPicture(id, photo).then((url) => { if (url) element.style.backgroundImage = `url(${url})`; });
+// The photo itself, with its transparent parts. Where the window cannot read its kind, the engine's picture of it.
+async function photoFile(id, photo, element) {
+  const file = await invoke('photo_file', { id, photo });
+  if (element.photo !== photo) return;
+  element.onerror = async () => { element.onerror = null; const url = await photoPicture(id, photo); if (element.photo === photo && url) element.src = url; };
+  if (file) element.src = convertFileSrc(file); else element.onerror();
+}
 function photoTile(id, photo) {
   const tile = make('span', { className: `photo ${photo.status}`, title: photo.name });
-  if (photo.status !== 'ready') { tile.textContent = photo.status === 'opening' ? '' : '!'; return tile; }
-  if (!pictures.has(photo.id)) pictures.set(photo.id, invoke('photo_picture', { id, photo: photo.id }));
-  pictures.get(photo.id).then((url) => { if (url) tile.style.backgroundImage = `url(${url})`; });
+  if (photo.status === 'unusable') tile.append(icon('warn'));
+  if (photo.status === 'ready') paint(tile, id, photo.id);
   return tile;
 }
 function takeAway(id, photo) {
-  const off = make('button', { className: 'off', textContent: '\u00d7', onclick: () => invoke('remove_photo', { id, photo: photo.id }) });
+  const off = make('button', { className: 'off', onclick: () => invoke('remove_photo', { id, photo: photo.id }) }, icon('close'));
   off.setAttribute('aria-label', `Remove ${photo.name}`);
   return off;
 }
-const addPhotos = (id) => make('button', { className: 'link', textContent: 'Add photos', onclick: () => invoke('pick_photos', { id }) });
-// Once the words are checked and the video is being drawn, its photos stay as they are.
-const locked = (card) => ['waiting', 'working'].includes(card.status) && card.cut_us !== null;
 
-function showPhotos(view, card) {
-  if (card.status !== 'done') view.made = card.photos.map((photo) => photo.id);
-  const key = JSON.stringify([card.photos.map((photo) => [photo.id, photo.status]), card.status, locked(card)]);
-  if (key === view.photosShown) return;
-  view.photosShown = key;
+// ---- The list of videos -----------------------------------------------------------------------------------------
+const rows = new Map();
+function newRow(card) {
+  const ring = () => { const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); for (const [k, v] of Object.entries({ cx: 8, cy: 8, r: 6.5, pathLength: 100 })) circle.setAttribute(k, v); return circle; };
+  const row = { badge: make('span', { className: 'badge' }), thumb: make('span', { className: 'thumb' }), name: make('b'), state: make('small') };
+  row.ring = icon('check');
+  row.ring.replaceChildren(ring(), ring());
+  row.thumb.append(row.badge);
+  row.main = make('button', { className: 'card', onclick: () => choose(card.id) }, row.thumb, make('span', { className: 'lines' }, row.name, row.state));
+  const off = make('button', { className: 'row-off', onclick: () => remove(card.id) }, icon('close'));
+  off.setAttribute('aria-label', `Remove ${card.name}`);
+  off.title = 'Remove from the list';
+  row.root = make('li', {}, row.main, off);
+  row.root.dataset.id = card.id;
+  $('cards').append(row.root);
+  return row;
+}
+const said = (card) => ({
+  opening: () => ['Opening'],
+  ready: () => [`${time(card.clip.duration_us)}, ready`],
+  waiting: () => ['Waiting'],
+  working: () => [card.stage === 'Stopping' ? 'Stopping' : `Working, ${Math.round(card.progress * 100)}%`],
+  checking: () => [card.photos.length ? 'Place the photos' : 'Check the words', 'you'],
+  done: () => [`Done, ${time(card.cut_us ?? card.clip.duration_us)}`],
+  failed: () => ['Did not work', 'bad'],
+  unusable: () => ['Cannot be opened', 'bad'],
+}[card.status]());
+function showRows(cards) {
+  for (const [id, row] of rows) if (!cards.some((card) => card.id === id)) { row.root.remove(); rows.delete(id); }
+  for (const card of cards) {
+    if (!rows.has(card.id)) rows.set(card.id, newRow(card));
+    const row = rows.get(card.id);
+    row.root.setAttribute('aria-current', card.id === chosen);
+    const name = card.title.trim().replace(/\s+/g, ' ') || card.name;
+    if (row.name.textContent !== name) { row.name.textContent = name; row.main.title = card.name; }
+    const [text, kind = ''] = said(card);
+    row.state.textContent = text;
+    row.state.className = kind;
+    const badge = card.status === 'done' ? 'check' : making(card) ? 'ring' : ['failed', 'unusable'].includes(card.status) ? 'warn' : '';
+    if (row.shown !== badge) {
+      row.shown = badge;
+      row.badge.classList.toggle('on', !!badge);
+      if (badge) row.badge.replaceChildren(badge === 'ring' ? row.ring : icon(badge));
+    }
+    if (badge === 'ring') row.ring.lastChild.style.strokeDashoffset = 100 - card.progress * 100;
+    if (card.has_picture && !row.asked) { row.asked = true; picture(card.id).then((url) => { if (url) row.thumb.style.backgroundImage = `url(${url})`; }); }
+  }
+}
+$('cards').onkeydown = (event) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const at = view.cards.findIndex((card) => card.id === chosen) + step;
+  if (view.cards[at]) { choose(view.cards[at].id); rows.get(chosen).main.focus(); }
+};
+function choose(id) {
+  if (chosen === id) return;
+  closeWord();
+  chosen = id;
+  phone.classList.remove('finished');
+  document.querySelector('[name=versus][value=after]').checked = true;
+  show(view);
+}
+function remove(id) {
+  const at = view.cards.findIndex((card) => card.id === id);
+  const next = view.cards[at + 1] ?? view.cards[at - 1];
+  if (id === chosen) { closeWord(); chosen = next?.id ?? null; }
+  drafts.delete(id);
+  invoke('remove', { id });
+}
+
+// ---- The panel --------------------------------------------------------------------------------------------------
+const title = $('title');
+const grow = () => { title.style.height = 'auto'; title.style.height = `${title.scrollHeight}px`; };
+title.oninput = async () => {
+  grow();
+  const card = current();
+  if (!card) return;
+  card.title = title.value;
+  showRows(view.cards);
+  film.titled = true;
+  await invoke('set_title', { id: card.id, title: title.value });
+  plan();
+};
+
+function addPhotosButton(id, first) {
+  const add = make('button', { className: `photo-add ${first ? 'first' : ''}`, title: 'Add photos', onclick: () => invoke('pick_photos', { id }) }, icon(first ? 'photo' : 'plus'), ...(first ? ['Add photos'] : []));
+  add.setAttribute('aria-label', 'Add photos');
+  return add;
+}
+const madeWith = new Map();
+function showPhotos(card) {
+  if (card.status !== 'done') madeWith.set(card.id, card.photos.map((photo) => photo.id));
+  const key = JSON.stringify([card.id, card.photos.map((photo) => [photo.id, photo.status]), card.status]);
+  if (key === showPhotos.key) return;
+  showPhotos.key = key;
   const bad = card.photos.find((photo) => photo.status === 'unusable');
-  const fresh = card.photos.some((photo) => !view.made.includes(photo.id));
+  const fresh = card.photos.some((photo) => !madeWith.get(card.id)?.includes(photo.id));
   const hint = bad ? `${bad.name}: ${bad.error}`
     : card.status === 'done' && fresh ? 'Press Make again to put it in the video.'
-    : card.status === 'ready' && card.photos.length ? 'After the cut, you click the word where each one appears.' : '';
-  view.photos.hidden = card.status === 'unusable' || (locked(card) && !card.photos.length);
-  view.photos.replaceChildren(
-    ...card.photos.map((photo) => {
-      const tile = photoTile(card.id, photo);
-      if (!locked(card)) tile.append(takeAway(card.id, photo));
-      return tile;
-    }),
-    ...(locked(card) ? [] : [addPhotos(card.id)]),
-    make('small', { className: bad ? 'bad' : '', textContent: hint }));
+    : card.photos.length && card.status !== 'done' ? 'After the cut, you click the word where each one appears.' : '';
+  // Tiles that stay are not made again, so only new ones pop in.
+  const kept = new Map([...$('photos').querySelectorAll('.photo')].map((tile) => [tile.dataset.key, tile]));
+  $('photos').replaceChildren(...card.photos.map((photo) => {
+    const name = `${photo.id}${photo.status}`;
+    if (kept.has(name)) return kept.get(name);
+    const tile = photoTile(card.id, photo);
+    tile.dataset.key = name;
+    tile.append(takeAway(card.id, photo));
+    return tile;
+  }), addPhotosButton(card.id, !card.photos.length));
+  $('photo-hint').textContent = hint;
+  $('photo-hint').hidden = !hint;
+  $('photo-hint').classList.toggle('bad', !!bad);
 }
 
-const button = (text, onclick, className = 'quiet') => make('button', { className, textContent: text, onclick });
-const say = (text, className = '') => make('div', { className: `say ${className}`, textContent: text });
+// The steps of a video being made, in the order they come.
+const STEPS = {
+  hear: ['Listening to what you say', ['Starting', 'Opening the video', 'Listening to what you say']],
+  cut: ['Cutting the pauses', ['Cutting the quiet parts']],
+  you: ['', []],
+  room: ['Finding room for the words', ['Finding room for the words', 'Adding captions and title']],
+  make: ['Making your video', ['Making your video']],
+};
+function showSteps(card) {
+  const photos = card.photos.length > 0;
+  const steps = Object.keys(STEPS).filter((step) => step !== 'you' || photos || settings?.check_words);
+  const names = { ...Object.fromEntries(Object.entries(STEPS).map(([step, [name]]) => [step, name])), you: photos ? 'You place the photos' : 'You check the words' };
+  let now = steps.findIndex((step) => STEPS[step][1].includes(card.stage));
+  // "Starting" comes again after the person was asked.
+  if (card.cut_us !== null && now < 2) now = steps.indexOf('room');
+  else if (now < 0) now = card.stage === 'Stopping' ? showSteps.now ?? 0 : -1;
+  showSteps.now = now;
+  $('work-title').textContent = card.title.trim() || card.name;
+  const gone = card.clip.duration_us - (card.cut_us ?? 0);
+  const facts = ['', card.cut_us !== null && card.kept.length ? (pausesOf(card) ? `${several(pausesOf(card), 'pause', 'pauses')} gone, ${Math.round(gone / 1e6)} s shorter` : 'There were none to cut') : ''];
+  const key = JSON.stringify([card.id, now, facts, steps, names.you]);
+  if (key === showSteps.key) return;
+  const fresh = showSteps.id !== card.id;
+  showSteps.key = key;
+  showSteps.id = card.id;
+  if (fresh || $('steps').children.length !== steps.length) {
+    $('steps').replaceChildren(...steps.map((step) => make('li', {}, make('span', { className: 'dot' }, icon('check')), make('span', {}, make('b', { textContent: names[step] }), make('small')))));
+  }
+  [...$('steps').children].forEach((step, i) => {
+    step.className = i < now ? 'past' : i === now ? 'now' : '';
+    step.lastChild.lastChild.textContent = facts[i] ?? '';
+  });
+}
 
-function showState(view, card) {
+function showFoot(card) {
+  const ready = view.cards.filter((one) => one.status === 'ready').length;
+  const goAll = (kind) => { const go = button(card.status !== 'ready' && card.status !== 'opening' && card.status !== 'unusable' ? (ready > 1 ? `Make the other ${ready} videos` : 'Make the other video')
+    : ready > 1 ? `Make my ${ready} videos` : 'Make my video', () => invoke('start', { id: null }), kind); go.id = 'go'; return go; };
   const { id, status } = card;
   const photos = card.photos.length > 0;
-  const key = [status, card.stage, card.error, card.cut_us, photos].join('|');
-  if (key !== view.shown) {
-    view.shown = key;
-    const parts = {
-      opening: () => [say('Opening')],
-      ready: () => [say('Ready')],
-      waiting: () => [say('Waiting for its turn'), button('Stop', () => invoke('cancel', { id }))],
-      working: () => {
-        view.bar = make('i');
-        const words = say(card.stage);
-        words.append(make('div', { className: 'bar' }, view.bar));
-        return [words, button('Stop', () => invoke('cancel', { id }))];
-      },
-      checking: () => [say(photos ? 'Ready for you to place the photos' : 'Ready for you to check the words'),
-        button('Stop', () => invoke('cancel', { id })), button(photos ? 'Place the photos' : 'Check the words', () => openChecker(id), 'go')],
-      done: () => [
-        say(card.clip && card.cut_us ? `Done. ${time(card.clip.duration_us)} is now ${time(card.cut_us)}` : 'Done', 'good'),
-        button('Make again', () => invoke('start', { id })),
-        button(mac ? 'Show in Finder' : 'Show in folder', async () => {
-          if (!await invoke('reveal', { id })) view.state.firstChild.textContent = 'The finished video is no longer there. Press Make again.';
-        }, 'go')],
-      failed: () => [say(card.error, 'bad'), button('Try again', () => invoke('start', { id }))],
-      unusable: () => [say(card.error, 'bad')],
-    }[status]();
-    view.state.replaceChildren(...parts);
-  }
-  if (status === 'working' && view.bar) view.bar.style.width = `${card.progress * 100}%`;
+  const loose = card.photos.filter((photo) => photo.word === null && photo.status !== 'unusable').length;
+  const fixed = Object.keys(drafts.get(id) ?? {}).length;
+  const key = JSON.stringify([id, status, card.error, card.cut_us, photos, ready, card.stage, view.setup.status, status === 'checking' && [loose, fixed, card.photos.map((photo) => photo.status)]]);
+  $('foot-meter').hidden = status !== 'working';
+  if (status === 'working') $('foot-meter').firstElementChild.style.transform = `scaleX(${card.progress})`;
+  if (key === showFoot.key) return;
+  showFoot.key = key;
+  const say = (big, small = '', bad = false) => [...(big ? [make('b', { className: bad ? 'bad' : '', textContent: big })] : []), ...(small ? [make('span', { className: bad && !big ? 'bad' : '', textContent: small })] : [])];
+  const others = ready ? [goAll('wide')] : [];
+  const stop = () => button('Stop', () => { delete showFoot.key; invoke('cancel', { id }); });
+  const [words, buttons] = {
+    opening: () => { const go = goAll('main'); go.disabled = !ready; return [[], [go]]; },
+    ready: () => [[], [goAll('main')]],
+    waiting: () => [say('', view.setup.status === 'downloading' ? 'Starts when the speech tools are here.' : card.cut_us !== null ? 'Next in line.' : 'Waiting for its turn.'), [stop()]],
+    working: () => [say('', card.stage === 'Stopping' ? 'Stopping' : ''), [stop()]],
+    checking: () => {
+      const finish = button('Finish the video', () => { closeWord(); invoke('words_checked', { id, fixes: drafts.get(id) ?? {} }); }, 'main');
+      finish.id = 'finish';
+      finish.disabled = card.photos.some((photo) => photo.status === 'opening');
+      return [say('', [loose && `${several(loose, 'photo has', 'photos have')} no word yet and will be left out`, fixed && `${several(fixed, 'word', 'words')} changed`].filter(Boolean).join(', ')), [stop(), finish]];
+    },
+    done: () => [say('Your video is ready', card.cut_us ? `${time(card.clip.duration_us)} is now ${time(card.cut_us)}.` : ''), [
+      button('Make again', () => invoke('start', { id })),
+      button(mac ? 'Show in Finder' : 'Show in folder', () => reveal(id), 'main'), ...others]],
+    failed: () => [say('', card.error, true), [button('Try again', () => invoke('start', { id }), 'main'), ...others]],
+    unusable: () => [[], [...(ready ? [goAll('main')] : [button('Remove it from the list', () => remove(id), 'main')])]],
+  }[status]();
+  $('foot-say').replaceChildren(...words);
+  $('foot-buttons').replaceChildren(...buttons);
+}
+async function reveal(id) {
+  if (await invoke('reveal', { id })) return;
+  $('foot-say').replaceChildren(make('span', { className: 'bad', textContent: 'The finished video is no longer there. Press Make again.' }));
 }
 
-let shownCards = [];
-function show({ setup, cards: list }) {
-  shownCards = list;
+// ---- Everything together ----------------------------------------------------------------------------------------
+const seen = new Map();
+function show(next) {
+  view = next;
+  const { setup, cards } = view;
+  const fresh = cards.filter((card) => !seen.has(card.id));
+  if (!cards.some((card) => card.id === chosen)) chosen = cards[0]?.id ?? null;
+  // New videos come to the front, unless one is being worked on by hand.
+  if (fresh.length && seen.size && current()?.status !== 'checking') { closeWord(); chosen = fresh[0].id; }
+  // So does one that waits for the person, when nothing is being done with the present one.
+  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && document.activeElement.type !== 'radio';
+  const asks = cards.find((card) => card.status === 'checking' && seen.get(card.id) !== 'checking');
+  if (asks && making(current()) && !typing) chosen = asks.id;
+  const card = current();
+  const was = card && seen.get(card.id);
+  for (const id of seen.keys()) if (!cards.some((one) => one.id === id)) { seen.delete(id); drafts.delete(id); strip.sounds.delete(id); strip.closed.delete(id); pictures.delete(id); }
+  for (const one of cards) {
+    if (!['checking', 'waiting', 'working'].includes(one.status)) drafts.delete(one.id);
+    if (!one.kept.length) strip.closed.delete(one.id);
+    seen.set(one.id, one.status);
+  }
+
   const failed = setup.status === 'failed';
   $('setup').hidden = setup.status === 'ready';
   $('setup').classList.toggle('failed', failed);
   $('setup-retry').hidden = !failed;
-  $('setup-title').textContent = failed ? 'The speech tools are missing' : 'Getting the speech tools, only this once';
-  $('setup-text').textContent = failed ? setup.error
-    : `${(setup.progress * 1.3).toFixed(2)} of 1.3 GB. You can already add videos and type titles.`;
-  $('setup-bar').style.width = `${setup.progress * 100}%`;
+  $('setup-title').hidden = failed;
+  $('setup-title').textContent = 'Getting the speech tools, only this once.';
+  $('setup-text').textContent = failed ? setup.error : `${(setup.progress * 1.3).toFixed(2)} of 1.3 GB. ${cards.length ? 'You can already type titles.' : 'You can already add videos.'}`;
+  $('setup-bar').style.transform = `scaleX(${setup.progress})`;
 
-  document.body.classList.toggle('has-cards', list.length > 0);
-  for (const [id, view] of cards) {
-    if (!list.some((card) => card.id === id)) { view.root.remove(); cards.delete(id); }
-  }
-  for (const card of list) {
-    if (!cards.has(card.id)) cards.set(card.id, newCard(card));
-    const view = cards.get(card.id);
-    view.facts.textContent = card.clip ? `${time(card.clip.duration_us)}, ${size(card.clip)}` : '';
-    view.title.hidden = card.status === 'unusable';
-    view.title.disabled = card.status === 'working';
-    if (card.has_picture && !view.asked) {
-      view.asked = true;
-      invoke('picture', { id: card.id }).then((url) => { if (url) view.thumb.style.backgroundImage = `url(${url})`; });
-    }
-    showPhotos(view, card);
-    showState(view, card);
-    if (card.status !== 'checking') drafts.delete(card.id);
-    if (card.id === checker.id) showTray(card);
-  }
+  const classes = document.body.classList;
+  const before = [classes.contains('empty'), classes.contains('many'), classes.contains('checking')].join();
+  classes.toggle('empty', !card);
+  classes.toggle('many', cards.length > 1);
+  classes.toggle('checking', card?.status === 'checking');
+  const moved = before !== [!card, cards.length > 1, card?.status === 'checking'].join();
+  showRows(cards);
+  $('drop').hidden = !!card;
+  $('show').hidden = !card;
+  $('strip').hidden = !card?.clip;
+  if (!card) { pause(); film.id = null; film.key = ''; video.removeAttribute('src'); video.load(); $('versus').hidden = true; checker.id = null; return; }
 
-  const ready = list.filter((card) => card.status === 'ready').length;
-  const busy = list.filter((card) => ['waiting', 'working'].includes(card.status)).length;
-  const checks = list.filter((card) => card.status === 'checking').length;
-  $('go').disabled = ready === 0;
-  $('go').textContent = ready > 1 ? `Make my ${ready} videos` : 'Make my video';
-  $('summary').textContent = note || [
-    busy && `${busy} being made`,
-    checks && `${checks} waiting for you`,
-  ].filter(Boolean).join(', ') || (list.length ? '' : 'Your original videos are never changed.');
-  if (checker.id !== null && !list.some((card) => card.id === checker.id && card.status === 'checking')) $('checker').close();
+  const open = card.status !== 'unusable';
+  $('film-name').textContent = card.name;
+  $('film-name').title = card.name;
+  $('film-facts').textContent = card.clip ? `${time(card.clip.duration_us)}, ${size(card.clip)}` : '';
+  $('versus').hidden = card.status !== 'done' || !card.kept.length;
+  $('broken').hidden = open;
+  $('broken').textContent = card.error ?? '';
+  phone.hidden = !open || !card.clip;
+  $('glow').hidden = !open;
+  phone.classList.toggle('busy', making(card));
+
+  const working = making(card);
+  const checking = card.status === 'checking';
+  $('compose').hidden = working || checking;
+  $('working').hidden = !working;
+  $('checking').hidden = !checking;
+  $('panel-title').textContent = working ? 'Making your video' : checking ? (card.photos.length ? 'Place your photos' : 'Check the words') : 'Your video';
+  $('title-part').hidden = $('photo-part').hidden = !open;
+  if (title.of !== card.id) { title.of = card.id; title.value = card.title; }
+  if (!$('compose').hidden) grow();
+  showPhotos(card);
+  if (working) showSteps(card); else delete showSteps.key;
+  showFoot(card);
+
+  if (card.clip) {
+    if (moved || fit.of !== card.id) { fit(moved && fit.of === card.id); fit.of = card.id; }
+    showFilm(card);
+    showStrip(card);
+    const key = JSON.stringify([card.id, card.status, card.studied, card.kept.length, card.photos.map((photo) => [photo.id, photo.word, photo.seconds, photo.size]), settings]);
+    if (key !== show.planned) { show.planned = key; plan().then(() => { if (current()) pins(current()); }); }
+  }
+  if (card.status === 'done' && was && was !== 'done') {
+    phone.classList.remove('finished');
+    void phone.offsetWidth;
+    phone.classList.add('finished');
+    $('compose').scrollTop = 0;
+  }
+  if (card.status !== 'done') phone.classList.remove('finished');
+  if (checking) openChecker(card); else { checker.id = null; follow.word = null; }
 }
 
 // One update at a time, and one more when something changed meanwhile.
 let asking = false;
 let again = false;
-let note = '';
 let asked = null;
 function refresh() {
   if (asking) { again = true; return asked; }
   asking = true;
   asked = (async () => {
-    do { again = false; show(await invoke('view')); } while (again);
-    asking = false;
+    try { do { again = false; show(await invoke('view')); } while (again); } finally { asking = false; }
   })();
   return asked;
 }
 
-// Options.
-let settings;
+// ---- Options ----------------------------------------------------------------------------------------------------
 function showSettings() {
   document.querySelector(`[name=cuts][value=${settings.cuts}]`).checked = true;
   document.querySelector(`[name=look][value=${settings.look}]`).checked = true;
@@ -191,18 +709,19 @@ function showSettings() {
   $('check').checked = settings.check_words;
   $('cuts-note').textContent = settings.cuts === 'tight' ? 'Almost no pauses. Fast and punchy.' : 'Long pauses go, a short breath stays.';
   $('words').replaceChildren(...settings.words.map((word) => {
-    const off = make('button', { textContent: '\u00d7', onclick: () => save({ words: settings.words.filter((w) => w !== word) }) });
+    const off = make('button', { onclick: () => save({ words: settings.words.filter((w) => w !== word) }) }, icon('close'));
     off.setAttribute('aria-label', `Remove ${word}`);
     return make('span', {}, word, off);
   }));
-  $('folder').textContent = settings.folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
-  $('folder').title = `${settings.folder}\nClick to choose another folder`;
+  $('folder').children[1].textContent = settings.folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
+  $('folder').title = settings.folder;
+  show(view);
 }
 async function save(change) {
   settings = await invoke('save_settings', { settings: { ...settings, ...change } });
   showSettings();
 }
-for (const input of document.querySelectorAll('aside input[type=radio]')) {
+for (const input of document.querySelectorAll('#compose input[type=radio]')) {
   input.onchange = () => save(input.name === 'title' ? { title_fades: input.value === 'fades' } : { [input.name]: input.value });
 }
 $('check').onchange = () => save({ check_words: $('check').checked });
@@ -213,29 +732,49 @@ $('add-word').onsubmit = (event) => {
   if (word) save({ words: [...settings.words, word] });
 };
 $('folder').onclick = () => invoke('pick_folder');
+$('more').onclick = () => {
+  const open = $('more-part').hidden;
+  $('more-part').hidden = !open;
+  $('more').setAttribute('aria-expanded', open);
+  if (open) $('more-part').scrollIntoView({ behavior: calm.matches ? 'auto' : 'smooth', block: 'nearest' });
+};
 
-// Checking the words.
+// ---- Checking the words and placing photos ----------------------------------------------------------------------
+// Corrections stay in `drafts`, so they are still there after looking at another video.
 const checker = { id: null, words: [], fixes: {}, spots: [], photos: [], held: null, trayShown: '' };
-// Corrections are kept when the person closes the words and comes back.
-const drafts = new Map();
-async function openChecker(id) {
+async function openChecker(card) {
+  if (checker.id === card.id) { showTray(card); return; }
+  const id = card.id;
+  checker.id = id;
   if (!drafts.has(id)) drafts.set(id, {});
-  Object.assign(checker, { id, words: await invoke('words', { id }), fixes: drafts.get(id), spots: [], photos: [], held: null, trayShown: '' });
+  const words = await invoke('words', { id });
+  if (checker.id !== id) return;
+  Object.assign(checker, { words, fixes: drafts.get(id), spots: [], photos: [], held: null, trayShown: '' });
   const paragraphs = [make('p')];
   let sentences = 0;
-  checker.words.forEach((word, i) => {
+  words.forEach((word, i) => {
     checker.spots.push(make('span', {}, wordButton(i)));
     paragraphs.at(-1).append(checker.spots[i], ' ');
     if (/[.!?\u2026]["\u201d]?$/.test(word.text) && ++sentences % 3 === 0) paragraphs.push(make('p'));
   });
   $('text').replaceChildren(...paragraphs);
   $('text').scrollTop = 0;
-  await refresh();
-  showFixed();
-  if (checker.id === id && !$('checker').open) $('checker').showModal();
+  // The word being said is marked while the video plays.
+  let lit = null;
+  follow.word = (at) => {
+    const i = film.playing ? words.findIndex((word) => at < word.end_us) : -1;
+    const next = i < 0 ? null : checker.spots[i]?.lastElementChild;
+    if (next === lit) return;
+    lit?.classList.remove('said');
+    next?.classList.add('said');
+    lit = next;
+    if (next && !$('text').matches(':hover')) next.scrollIntoView({ block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' });
+  };
+  showTray(current());
 }
 // The photos above the words, and a small copy of each in front of its word.
 function showTray(card) {
+  if (!checker.spots.length) return;
   const isNew = (photo) => !checker.photos.some((old) => old.id === photo.id);
   const next = card.photos.find((photo) => isNew(photo) && photo.status !== 'unusable' && photo.word === null);
   checker.photos = card.photos;
@@ -244,14 +783,14 @@ function showTray(card) {
   const key = JSON.stringify([card.photos, checker.held, checker.fixes]);
   if (key === checker.trayShown) return;
   checker.trayShown = key;
-  const some = card.photos.length > 0;
-  $('checker-title').textContent = some ? 'Place your photos and check the words' : 'Check the words';
-  $('photo-help').hidden = !some;
   $('text').classList.toggle('placing', checker.held !== null);
+  $('help').textContent = checker.held !== null ? 'Click the word where this photo should appear.'
+    : 'Click a word to fix it, or empty it to hide it. Dotted words are the ones I was less sure about. The sound never changes.';
   const hold = (photo) => { checker.held = checker.held === photo.id ? null : photo.id; showTray(card); };
+  const add = make('button', { className: 'tray-add', onclick: () => invoke('pick_photos', { id: card.id }) }, icon('plus'), 'Add photos');
   $('tray').replaceChildren(...card.photos.map((photo) => {
     if (photo.status === 'unusable') {
-      return make('div', { className: 'placed' }, photoTile(card.id, photo), make('small', { className: 'bad', textContent: photo.error }), takeAway(card.id, photo));
+      return make('div', { className: 'placed' }, photoTile(card.id, photo), make('small', { textContent: photo.error }), takeAway(card.id, photo));
     }
     const held = photo.id === checker.held;
     const where = photo.word === null ? (held ? 'Now click its word' : 'No word yet')
@@ -263,44 +802,55 @@ function showTray(card) {
       ...[2, 3, 5, 8].map((s) => make('option', { value: s, textContent: `${s} seconds`, selected: s === photo.seconds })));
     stay.setAttribute('aria-label', `How long ${photo.name} stays`);
     return make('div', { className: `placed ${held ? 'held' : ''}` }, pick, stay, takeAway(card.id, photo));
-  }), addPhotos(card.id));
+  }), add);
   document.querySelectorAll('#text .pin').forEach((pin) => pin.remove());
   for (const photo of card.photos.filter((photo) => photo.word !== null && photo.status !== 'unusable')) {
     const pin = make('button', { className: 'pin', title: 'Click to move this photo', onclick: () => hold(photo) }, photoTile(card.id, photo));
     pin.setAttribute('aria-label', `${photo.name}, click to move`);
     checker.spots[photo.word].querySelector(':scope > :last-child').before(pin);
   }
-  showFixed();
 }
 async function placeHeld(word) {
   const photo = checker.photos.find((one) => one.id === checker.held);
   const next = checker.photos.find((one) => one.id !== photo.id && one.word === null && one.status !== 'unusable');
   checker.held = next ? next.id : null;
   await invoke('place_photo', { id: checker.id, photo: photo.id, word, seconds: photo.seconds });
-  refresh();
+  await refresh();
+  await plan();
+  // The video shows the photo where it was just put.
+  const shown = film.plan?.photos.find((one) => one.id === photo.id);
+  if (shown) { pause(); film.fresh = false; seek(shown.start_us + 1000); }
 }
 function wordButton(i) {
   const { text, sure } = checker.words[i];
   const fix = checker.fixes[i];
   const kind = fix === undefined ? (sure < 0.65 ? 'unsure' : '') : fix ? 'changed' : 'hidden';
-  return make('button', { textContent: fix || text, className: kind, 
+  return make('button', { textContent: fix || text, className: kind,
     onclick: (event) => (checker.held === null ? editWord(i, event.currentTarget) : placeHeld(i)) });
 }
+let openWord = null;
+const closeWord = () => openWord?.(true);
 function editWord(i, from) {
+  pause();
+  film.fresh = false;
+  seek(checker.words[i].start_us + 1000);
   const input = make('input', { value: from.classList.contains('hidden') ? '' : from.textContent, maxLength: 60 });
+  input.setAttribute('aria-label', `Fix \u201c${checker.words[i].text}\u201d`);
   input.size = Math.max(4, input.value.length + 1);
   input.oninput = () => { input.size = Math.max(4, input.value.length + 1); };
   let open = true;
-  const close = (keep) => {
+  const fixes = checker.fixes;
+  const close = openWord = (keep) => {
     if (!open) return;
     open = false;
+    openWord = null;
     const text = input.value.trim().replace(/\s+/g, ' ');
-    if (keep && text === checker.words[i].text) delete checker.fixes[i];
-    else if (keep) checker.fixes[i] = text;
+    if (keep && text === checker.words[i].text) delete fixes[i];
+    else if (keep) fixes[i] = text;
     const word = wordButton(i);
     input.replaceWith(word);
     refresh();
-    showFixed();
+    plan();
     return word;
   };
   input.onblur = () => close(true);
@@ -314,60 +864,104 @@ function editWord(i, from) {
   input.focus();
   input.select();
 }
-function showFixed() {
-  const count = Object.keys(checker.fixes).length;
-  const loose = checker.photos.filter((photo) => photo.word === null && photo.status !== 'unusable').length;
-  $('fixed').textContent = [
-    loose && `${loose} ${loose === 1 ? 'photo has' : 'photos have'} no word yet and will be left out`,
-    count && `${count} ${count === 1 ? 'word' : 'words'} changed`,
-  ].filter(Boolean).join(', ');
-  $('finish').disabled = checker.photos.some((photo) => photo.status === 'opening');
-}
-$('later').onclick = () => $('checker').close();
-$('finish').onclick = () => {
-  invoke('words_checked', { id: checker.id, fixes: checker.fixes });
-  $('checker').close();
+// Arrow keys go from word to word.
+$('text').onkeydown = (event) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  if (!step || event.target.tagName === 'INPUT') return;
+  const at = checker.spots.indexOf(event.target.closest('#text span')) + step;
+  const next = checker.spots[at]?.lastElementChild;
+  if (next) { event.preventDefault(); next.focus(); }
 };
-$('checker').onclose = () => { checker.id = null; };
 
-$('drop').onclick = () => invoke('pick_videos');
-$('go').onclick = () => invoke('start', { id: null });
-$('setup-retry').onclick = () => invoke('retry_setup');
-$('about-open').onclick = () => $('about').showModal();
+// ---- Buttons, menus and keys ------------------------------------------------------------------------------------
+const acts = {
+  add: () => invoke('pick_videos'),
+  photos: () => { const card = current(); if (card && card.status !== 'unusable' && !locked(card)) invoke('pick_photos', { id: card.id }); },
+  make: () => ($('go') ?? $('finish'))?.click(),
+  reveal: () => { const card = current(); if (card?.status === 'done') reveal(card.id); },
+  remove: () => { if (chosen !== null) remove(chosen); },
+  about: () => { if (!$('about').open) $('about').showModal(); },
+};
+$('drop').onclick = $('add').onclick = $('side-add').onclick = acts.add;
+$('remove').onclick = acts.remove;
+$('about-open').onclick = acts.about;
 $('about-close').onclick = () => $('about').close();
+$('setup-retry').onclick = () => invoke('retry_setup');
+listen('menu', ({ payload }) => acts[payload]?.());
+addEventListener('keydown', (event) => {
+  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) && !['radio', 'checkbox'].includes(event.target.type);
+  if (event.key === ' ' && !typing && event.target.tagName !== 'BUTTON' && event.target.type !== 'checkbox' && current()) {
+    event.preventDefault();
+    $('play').click();
+  }
+  // A Mac has these in its menus.
+  if (mac || !event.ctrlKey) return;
+  const act = { o: event.shiftKey ? 'photos' : 'add', O: 'photos', Enter: 'make' }[event.key];
+  if (act) { event.preventDefault(); acts[act](); }
+});
+new ResizeObserver(() => { fit(false); const card = current(); if (card?.clip) showStrip(card); }).observe($('room'));
+matchMedia('(prefers-color-scheme: dark)').onchange = () => { const card = current(); if (card?.clip) showStrip(card); hush(); };
 
-listen('changed', refresh);
-// Files over the window: videos go anywhere, photos onto the video they belong to.
+// A sentence with its pauses, which close when a video comes near. The first time they close by themselves.
+function hush() {
+  const parts = [[8, 17, 26, 14, 21, 9], 7, [12, 28, 18, 24, 11], 5, [17, 26, 13, 22, 8], 9, [10, 24, 16]];
+  $('hush').replaceChildren(...parts.map((part) => (Array.isArray(part)
+    ? make('b', {}, ...part.map((high) => make('i', { style: `height:${high}px` })))
+    : make('b', { className: 'quiet' }, ...Array.from({ length: part }, () => make('i'))))));
+}
+function closeHush(yes) {
+  const parts = [...$('hush').children];
+  const gaps = parts.map((part) => (part.classList.contains('quiet') ? part.offsetWidth + 3 : 0));
+  const all = gaps.reduce((sum, gap) => sum + gap, 0);
+  let before = 0;
+  parts.forEach((part, i) => {
+    part.style.transform = yes ? (gaps[i] ? 'scaleX(0)' : `translateX(${all / 2 - before}px)`) : '';
+    part.style.opacity = yes && gaps[i] ? 0 : 1;
+    before += gaps[i];
+  });
+}
+hush();
+setTimeout(() => closeHush(true), 1400);
+$('drop').onpointerenter = () => closeHush(false);
+$('drop').onpointerleave = () => closeHush(true);
+
+// ---- Files over the window: videos go anywhere, photos onto the video they belong to ----------------------------
 let photosOver = false;
-const takes = (id) => { const card = shownCards.find((one) => one.id === id); return card && card.status !== 'unusable' && !locked(card); };
+const takes = (card) => card && card.status !== 'unusable' && !locked(card);
 function cardAt([x, y]) {
-  if (checker.id !== null) return checker.id;
-  const id = Number(document.elementFromPoint(x, y)?.closest('.cards li')?.dataset.id);
-  if (id) return takes(id) ? id : null;
-  const open = shownCards.filter((card) => takes(card.id));
-  return shownCards.length === 1 && open.length === 1 ? open[0].id : null;
+  const id = Number(document.elementFromPoint(x, y)?.closest('#cards li')?.dataset.id);
+  const card = view.cards.find((one) => one.id === (id || chosen));
+  return takes(card) ? card.id : null;
 }
 function aim(at) {
   const id = photosOver && at ? cardAt(at) : null;
-  for (const [one, view] of cards) view.root.classList.toggle('target', one === id);
+  for (const [one, row] of rows) row.root.classList.toggle('target', one === id);
+  document.body.classList.toggle('photo-target', id !== null && id === chosen);
 }
 function drag(files) {
   document.body.classList.toggle('dragging', !!files?.videos);
   photosOver = !!files?.photos.length;
+  $('veil').firstElementChild.textContent = 'Drop to add';
   aim(files?.at);
+}
+let toastEnds;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('on');
+  clearTimeout(toastEnds);
+  toastEnds = setTimeout(() => $('toast').classList.remove('on'), 5000);
 }
 async function dropPhotos({ photos, at }) {
   await refresh();
   const id = cardAt(at);
-  if (id !== null && await invoke('add_photos', { id, paths: photos })) return;
-  note = shownCards.length ? 'Drop the photos on the video they belong to.' : 'Add your video first, then drop the photos on it.';
-  refresh();
-  setTimeout(() => { note = ''; refresh(); }, 6000);
+  if (id !== null && await invoke('add_photos', { id, paths: photos })) { choose(id); return; }
+  toast(view.cards.length ? 'This video is being made. Add photos when it is done.' : 'Add your video first, then drop the photos on it.');
 }
 listen('dragging', ({ payload }) => drag(payload));
 listen('dragged', ({ payload }) => aim(payload));
 listen('photos-dropped', ({ payload }) => dropPhotos(payload));
 listen('settings', ({ payload }) => { settings = payload; showSettings(); });
-settings = undefined;
+listen('changed', refresh);
+window.__TAURI__.app.getVersion().then((version) => { $('version').textContent = `Version ${version}`; });
 invoke('settings').then((saved) => { settings = saved; showSettings(); });
 refresh();

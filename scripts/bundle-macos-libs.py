@@ -17,7 +17,7 @@ def run(*args):
 
 
 app = Path(sys.argv[1]).resolve()
-binary = app / 'Contents/MacOS/talking-cut'
+binary = app / 'Contents/MacOS/breezetake'
 frameworks = app / 'Contents/Frameworks'
 frameworks.mkdir(parents=True, exist_ok=True)
 

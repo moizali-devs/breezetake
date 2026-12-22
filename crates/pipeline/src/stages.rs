@@ -38,6 +38,8 @@ pub struct Prepared {
     pub clip: Clip,
     pub words: Vec<Word>,
     pub duration_us: i64,
+    /// The stretches of the original that stay, in order: where each starts and how long it is.
+    pub kept: Vec<(i64, i64)>,
 }
 
 type Progress<'a> = &'a mut dyn FnMut(&'static str, f32);
@@ -52,7 +54,7 @@ impl Job {
     }
 
     fn new_project(&self, file: &Path) -> Result<()> {
-        let project = json!({"version": 1, "name": "Talking Cut",
+        let project = json!({"version": 1, "name": "Breezetake",
             "canvas": {"width": 1080, "height": 1920, "fps": 30, "background": "#000000"}, "assets": [],
             "tracks": [{"id": "main", "kind": "video", "name": "Main", "clips": []}]});
         std::fs::create_dir_all(&self.folder)
@@ -122,7 +124,7 @@ pub fn look_at(job: &Job) -> Result<(Clip, Option<String>)> {
     engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}))?;
     let at = (clip.duration_us / 4).min(2_000_000);
     // A video without a small picture is still a video.
-    let picture = engine.call_raw("inspect_frames", json!({"times_us": [at], "width": 240})).ok().and_then(|frames| {
+    let picture = engine.call_raw("inspect_frames", json!({"times_us": [at], "width": 640})).ok().and_then(|frames| {
         let image = frames["content"].as_array()?.iter().find(|c| c["type"] == "image")?;
         Some(format!("data:{};base64,{}", image["mimeType"].as_str()?, image["data"].as_str()?))
     });
@@ -131,8 +133,47 @@ pub fn look_at(job: &Job) -> Result<(Clip, Option<String>)> {
     Ok((clip, picture))
 }
 
-/// Looks at a photo: a small picture of it as a data URL. An error means it cannot be shown in a video either.
-pub fn look_at_photo(job: &Job) -> Result<String> {
+/// What the window draws under and over a video before it is made: how loud the sound is from start to end, 0 to 1,
+/// and where the face is. It only makes the preview closer; the finished video looks for itself.
+pub fn study(job: &Job) -> Result<(Vec<f32>, Vec<Face>)> {
+    let _ = std::fs::remove_dir_all(&job.folder);
+    let file = job.project();
+    job.new_project(&file)?;
+    let mut engine = job.open(&file)?;
+    let run = begin(&mut engine, "Study")?;
+    let asset = import(&mut engine, &run, &job.source)?;
+    let clip = clip_of(&asset)?;
+    let edits = json!([
+        {"type": "setCanvas", "width": clip.width, "height": clip.height, "fps": clip.fps},
+        {"type": "addClip", "assetId": asset["id"]},
+    ]);
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}))?;
+    end(&mut engine, &run)?;
+    let mut sound = Vec::new();
+    if clip.has_audio {
+        let window = (clip.duration_us / 600).clamp(20_000, 10_000_000);
+        let ask = json!({"kind": "loudness", "asset_id": asset["id"], "params": {"window_us": window}});
+        sound = bars(&engine.job("analyze", ask, &mut |_| {}).unwrap_or_default());
+    }
+    engine.close();
+    let faces = faces(job, &clip, clip.duration_us, 48, &mut |_| {});
+    match faces {
+        Err(e) if e == CANCELLED => Err(e),
+        faces => Ok((sound, faces.unwrap_or_default())),
+    }
+}
+
+/// The engine's loudness in dBFS as bar heights: 0 is quiet, 1 the loudest. Silence stays flat.
+fn bars(loudness: &Value) -> Vec<f32> {
+    let levels: Vec<f64> =
+        loudness["analysis"]["dbfs"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+    let loudest = levels.iter().copied().fold(-45.0, f64::max);
+    levels.iter().map(|db| ((db - loudest + 40.0) / 40.0).clamp(0.0, 1.0) as f32).collect()
+}
+
+/// Looks at a photo: a small picture of all of it as a data URL, and its size. An error means it cannot be shown in
+/// a video either.
+pub fn look_at_photo(job: &Job) -> Result<(String, (i64, i64))> {
     let file = job.folder.join("look.json");
     job.new_project(&file)?;
     let mut engine = job.open(&file)?;
@@ -142,23 +183,24 @@ pub fn look_at_photo(job: &Job) -> Result<String> {
     if asset["kind"] != "image" || width < 1 || height < 1 {
         return Err("NOT_A_PHOTO: not a still picture".into());
     }
-    // The middle of it, filling a square on the colour of the card.
-    let fill = width.max(height) as f64 / width.min(height) as f64;
+    // All of it. A very long one gets a little room on its thin side.
+    let small = 480.0 / width.max(height) as f64;
+    let side = |long: i64| ((long as f64 * small / 2.0).round() as i64 * 2).max(64);
     let edits = json!([
-        {"type": "setCanvas", "width": 320, "height": 320, "fps": 30, "background": "#e3efed"},
+        {"type": "setCanvas", "width": side(width), "height": side(height), "fps": 30, "background": "#ffffff"},
         {"type": "addSticker", "assetId": asset["id"], "startUs": 0,
-            "transform": {"x": 0, "y": 0, "scale": fill, "rotation": 0, "opacity": 1}},
+            "transform": {"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1}},
     ]);
     engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits})).map_err(not_a_photo)?;
     let frames =
-        engine.call_raw("inspect_frames", json!({"times_us": [100_000], "width": 320})).map_err(not_a_photo)?;
+        engine.call_raw("inspect_frames", json!({"times_us": [100_000], "width": side(width)})).map_err(not_a_photo)?;
     let images = frames["content"].as_array().into_iter().flatten();
     let picture = images
         .filter(|c| c["type"] == "image")
         .find_map(|image| Some(format!("data:{};base64,{}", image["mimeType"].as_str()?, image["data"].as_str()?)));
     end(&mut engine, &run)?;
     engine.close();
-    picture.ok_or_else(|| "NOT_A_PHOTO: no picture".into())
+    picture.map(|picture| (picture, (width, height))).ok_or_else(|| "NOT_A_PHOTO: no picture".into())
 }
 
 fn not_a_photo(error: String) -> String {
@@ -295,27 +337,40 @@ pub fn prepare(job: &Job, settings: &Settings, progress: Progress) -> Result<Pre
     end(&mut engine, &run)?;
     let (mut words, _) = transcript(&mut engine)?;
     captions::spell(&mut words, &settings.words);
-    let duration_us = number(&engine.call("get_state", json!({}))?, "duration_us");
+    let state = engine.call("get_state", json!({}))?;
+    let duration_us = number(&state, "duration_us");
+    let kept = kept(&state);
     engine.close();
     if words.is_empty() {
         return Err("NO_SPEECH: no words".into());
     }
-    Ok(Prepared { clip, words, duration_us })
+    Ok(Prepared { clip, words, duration_us, kept })
+}
+
+/// The stretches of the original on the main track. Empty when the engine does not say, which only hides the cuts
+/// from the preview.
+fn kept(state: &Value) -> Vec<(i64, i64)> {
+    let main = state["tracks"].as_array().into_iter().flatten().find(|track| track["kind"] == "video");
+    let clips = main.and_then(|track| track["clips"].as_array()).into_iter().flatten();
+    clips
+        .filter_map(|clip| {
+            let from = clip["content"]["sourceInUs"].as_i64()?;
+            let long = clip["durationUs"].as_i64()?;
+            Some((from, long))
+        })
+        .collect()
 }
 
 /// Where the speaker's face is through the video. The engine only tells which texts cover a face and which face, so
 /// a copy of the project gets a wall of text in half-second pieces and every face is reported with its place.
-fn faces(job: &Job, prepared: &Prepared, progress: &mut dyn FnMut(f32)) -> Result<Vec<Face>> {
+fn faces(job: &Job, clip: &Clip, duration_us: i64, most: i64, progress: &mut dyn FnMut(f32)) -> Result<Vec<Face>> {
     let file = job.folder.join("faces.json");
     std::fs::copy(job.project(), &file).map_err(|e| format!("WORK_FOLDER: {e}"))?;
-    let canvas = Canvas { width: prepared.clip.width, height: prepared.clip.height };
-    let pieces = (prepared.duration_us / 500_000).clamp(1, 240);
+    let canvas = Canvas { width: clip.width, height: clip.height };
+    let pieces = (duration_us / 500_000).clamp(1, most);
     let wall = ["MMMMMMM"; 9].join("\n");
     let segments: Vec<Value> = (0..pieces)
-        .map(|i| {
-            json!({"startUs": prepared.duration_us * i / pieces, "endUs": prepared.duration_us * (i + 1) / pieces,
-                "text": wall})
-        })
+        .map(|i| json!({"startUs": duration_us * i / pieces, "endUs": duration_us * (i + 1) / pieces, "text": wall}))
         .collect();
     let style = json!({"fontSize": 170.0 * canvas.unit(), "color": "#ffffff"});
     let mut engine = job.open(&file)?;
@@ -347,10 +402,11 @@ pub fn finish(
     let canvas = Canvas { width: clip.width, height: clip.height };
     progress("Finding room for the words", 0.0);
     // Without the face the captions take their usual place.
-    let faces = match faces(job, prepared, &mut |done| progress("Finding room for the words", done)) {
-        Err(e) if e == CANCELLED => return Err(e),
-        faces => faces.unwrap_or_default(),
-    };
+    let faces =
+        match faces(job, clip, prepared.duration_us, 240, &mut |done| progress("Finding room for the words", done)) {
+            Err(e) if e == CANCELLED => return Err(e),
+            faces => faces.unwrap_or_default(),
+        };
     progress("Adding captions and title", 0.0);
     let words = captions::corrected(&prepared.words, fixes);
     let found = captions::split(&words, look::captions(settings.look), &settings.words, prepared.duration_us);
@@ -421,7 +477,7 @@ struct Part(PathBuf);
 impl Part {
     fn new(folder: &Path, job: &Path) -> Result<Self> {
         let id = job.file_name().unwrap_or_default().to_string_lossy();
-        let part = Self(folder.join(format!(".talking-cut-{id}")));
+        let part = Self(folder.join(format!(".breezetake-{id}")));
         std::fs::create_dir_all(&part.0).map_err(|e| format!("OUTPUT_FOLDER: {e}"))?;
         Ok(part)
     }

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The app's only page. Everything it can do is in src/main.rs; files and dialogs are opened there.",
   "webviews": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": ["core:event:allow-listen", "core:app:allow-version", "core:event:allow-unlisten", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
 }

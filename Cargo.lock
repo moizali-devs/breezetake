@@ -463,6 +463,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "breezetake"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "breezetake-pipeline",
+ "env_logger",
+ "nuzky-analysis",
+ "nuzky-mcp",
+ "nuzky-vision",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+]
+
+[[package]]
+name = "breezetake-pipeline"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "brotli"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2404,6 +2430,12 @@ dependencies = [
  "http-body",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "http-range"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "094497de5e699d605388519b2b6f00ee17bd079043eb6de017d17e62ebcb701b"
 
 [[package]]
 name = "httparse"
@@ -5350,32 +5382,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "talking-cut"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "env_logger",
- "nuzky-analysis",
- "nuzky-mcp",
- "nuzky-vision",
- "serde",
- "serde_json",
- "talking-cut-pipeline",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
-]
-
-[[package]]
-name = "talking-cut-pipeline"
-version = "0.2.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "tao"
 version = "0.37.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5449,6 +5455,7 @@ dependencies = [
  "gtk",
  "heck 0.5.0",
  "http",
+ "http-range",
  "jni",
  "libc",
  "log",

@@ -1,26 +1,31 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Talking Cut",
-  "version": "0.2.0",
-  "identifier": "local.talkingcut.desktop",
-  "build": { "frontendDist": "../ui" },
+  "productName": "Breezetake",
+  "version": "0.3.0",
+  "identifier": "local.breezetake.desktop",
+  "build": {
+    "frontendDist": "../ui"
+  },
   "app": {
+    "macOSPrivateApi": true,
     "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
-        "title": "Talking Cut",
-        "width": 1040,
-        "height": 790,
+        "title": "Breezetake",
+        "width": 1180,
+        "height": 780,
         "minWidth": 820,
         "minHeight": 560,
-        "dragDropEnabled": true,
-        "theme": "Light",
-        "backgroundColor": "#f4f6f6"
+        "dragDropEnabled": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: asset: http://asset.localhost; media-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
     }
   },
   "bundle": {
@@ -30,8 +35,20 @@
     "licenseFile": "../LICENSE",
     "category": "Video",
     "shortDescription": "Drop talking videos, get finished videos",
-    "macOS": { "minimumSystemVersion": "15.0" },
-    "windows": { "nsis": { "installerIcon": "icons/icon.ico" } },
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+    "macOS": {
+      "minimumSystemVersion": "15.0"
+    },
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
   }
 }

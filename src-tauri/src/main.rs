@@ -1,20 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! The window of Talking Cut. The same program is also the video engine: started with `mcp` it serves one project
+//! The window of Breezetake. The same program is also the video engine: started with `mcp` it serves one project
 //! to the window's pipeline (`crates/pipeline/src/engine.rs`), and with `fetch-models` it downloads the models.
 #[cfg(feature = "engine")]
 mod engine;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use breezetake_pipeline::engine::EngineConfig;
+use breezetake_pipeline::photos;
+use breezetake_pipeline::preview::Preview;
+use breezetake_pipeline::queue::{PhotoStatus, Queue, Status, View};
+use breezetake_pipeline::settings::Settings;
 use serde_json::{Value, json};
-use talking_cut_pipeline::engine::EngineConfig;
-use talking_cut_pipeline::photos;
-use talking_cut_pipeline::queue::{PhotoStatus, Queue, Status, View};
-use talking_cut_pipeline::settings::Settings;
-use tauri::{AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, RunEvent, State, Window, WindowEvent};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewWindow, Window,
+    WindowEvent,
+};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt;
 
@@ -34,6 +38,34 @@ fn view(app: State<App>) -> View {
 #[tauri::command]
 fn picture(app: State<App>, id: u64) -> Option<String> {
     app.queue.picture(id)
+}
+
+/// What to draw over the video while it is not made yet.
+#[tauri::command]
+fn preview(app: State<App>, id: u64, fixes: HashMap<usize, String>) -> Option<Preview> {
+    let settings = app.settings.lock().unwrap().clone();
+    app.queue.preview(id, &settings, &fixes)
+}
+
+#[tauri::command]
+fn sound(app: State<App>, id: u64) -> Vec<f32> {
+    app.queue.sound(id)
+}
+
+/// The original and the finished video, for the page to play. It may read these files and no others.
+#[tauri::command]
+fn films(handle: AppHandle, app: State<App>, id: u64) -> (Option<PathBuf>, Option<PathBuf>) {
+    let open = |file: Option<PathBuf>| {
+        file.filter(|file| file.is_file() && handle.asset_protocol_scope().allow_file(file).is_ok())
+    };
+    (open(app.queue.source(id)), open(app.queue.output(id)))
+}
+
+/// The app's copy of a photo, for the page to show it as sharp as it is.
+#[tauri::command]
+fn photo_file(handle: AppHandle, app: State<App>, id: u64, photo: u64) -> Option<PathBuf> {
+    let file = app.queue.photo_file(id, photo)?;
+    handle.asset_protocol_scope().allow_file(&file).ok().map(|()| file)
 }
 
 #[tauri::command]
@@ -216,10 +248,67 @@ fn engine_config(data: PathBuf) -> EngineConfig {
     #[cfg(not(feature = "engine"))]
     {
         let set = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        let home = set("TALKING_CUT_ENGINE_HOME").map(|home| ("USERPROFILE".to_owned(), home));
-        let exe = set("TALKING_CUT_ENGINE").unwrap_or_default().into();
+        let home = set("BREEZETAKE_ENGINE_HOME").map(|home| ("USERPROFILE".to_owned(), home));
+        let exe = set("BREEZETAKE_ENGINE").unwrap_or_default().into();
         EngineConfig { exe, data, fetches: false, env: home.into_iter().collect() }
     }
+}
+
+/// Up to version 0.2.0 the app had another name and kept its files, 1.3 GB of speech tools among them, under it.
+const OLD_NAME: &str = "Talking Cut";
+fn move_in(data: &Path) {
+    let old = data.with_file_name("local.talkingcut.desktop");
+    if !data.exists() && old.is_dir() {
+        let _ = std::fs::rename(old, data);
+    }
+}
+
+/// The menus of a Mac app. What they do beyond the usual is done by the page.
+#[cfg(target_os = "macos")]
+fn menus(handle: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+    let item = |id: &str, text: &str, keys: &str| {
+        let item = MenuItemBuilder::with_id(id, text);
+        if keys.is_empty() { item.build(handle) } else { item.accelerator(keys).build(handle) }
+    };
+    let app = SubmenuBuilder::new(handle, "Breezetake")
+        .item(&item("about", "About Breezetake", "")?)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .item(&item("quit", "Quit Breezetake", "Cmd+Q")?)
+        .build()?;
+    let file = SubmenuBuilder::new(handle, "File")
+        .item(&item("add", "Add Videos\u{2026}", "Cmd+O")?)
+        .item(&item("photos", "Add Photos\u{2026}", "Cmd+Shift+O")?)
+        .separator()
+        .item(&item("make", "Make Video", "Cmd+Return")?)
+        .item(&item("reveal", "Show in Finder", "Cmd+Shift+R")?)
+        .separator()
+        .item(&item("remove", "Remove Video from List", "Cmd+Backspace")?)
+        .build()?;
+    let edit =
+        SubmenuBuilder::new(handle, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+    let view = SubmenuBuilder::new(handle, "View").fullscreen().build()?;
+    let window = SubmenuBuilder::new(handle, "Window").minimize().maximize().build()?;
+    MenuBuilder::new(handle).items(&[&app, &file, &edit, &view, &window]).build()
+}
+
+/// Makes the window smaller when the screen, without its menu bar and Dock or taskbar, has no room for all of it.
+fn fit_screen(window: &WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.current_monitor()? else { return Ok(()) };
+    let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+    let size = window.inner_size()?.to_logical::<f64>(monitor.scale_factor());
+    let room = LogicalSize::new(area.width - 24.0, area.height - 48.0);
+    if size.width > room.width || size.height > room.height {
+        window.set_size(LogicalSize::new(size.width.min(room.width), size.height.min(room.height)))?;
+        window.center()?;
+    }
+    Ok(())
 }
 
 fn main() {
@@ -232,13 +321,19 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|tauri| {
             // Tests keep their files away from the person's own.
-            let own = std::env::var_os("TALKING_CUT_DATA").map(PathBuf::from);
+            let own = std::env::var_os("BREEZETAKE_DATA").map(PathBuf::from);
+            if own.is_none() {
+                move_in(&tauri.path().app_data_dir()?);
+            }
             let data = own.clone().map_or_else(|| tauri.path().app_data_dir(), Ok)?;
             let cache = own.map_or_else(|| tauri.path().app_cache_dir(), |own| Ok(own.join("cache")))?;
             std::fs::create_dir_all(&data)?;
             let videos = tauri.path().video_dir().or_else(|_| tauri.path().home_dir())?;
             let settings_file = data.join("settings.json");
-            let settings = Settings::load(&settings_file, videos.join("Talking Cut"));
+            let mut settings = Settings::load(&settings_file, videos.join("Breezetake"));
+            if settings.folder == videos.join(OLD_NAME) {
+                settings.folder = videos.join("Breezetake");
+            }
             let handle = tauri.handle().clone();
             let queue = Queue::new(engine_config(data.join("engine")), cache.join("jobs"), move || {
                 let _ = handle.emit("changed", ());
@@ -248,8 +343,20 @@ fn main() {
             let (photos, videos): (Vec<_>, Vec<_>) = named.partition(|path| photos::is_photo(path));
             queue.add(videos);
             tauri.manage(App { queue, settings: Mutex::new(settings), settings_file });
+            #[cfg(target_os = "macos")]
+            {
+                tauri.set_menu(menus(tauri.handle())?)?;
+                tauri.on_menu_event(|handle, event| match event.id().as_ref() {
+                    // Closing the window asks first when a video is being made.
+                    "quit" => drop(handle.get_webview_window("main").map(|window| window.close())),
+                    other => drop(handle.emit("menu", other.to_owned())),
+                });
+            }
+            if let Some(window) = tauri.get_webview_window("main") {
+                fit_screen(&window)?;
+            }
             // The test of the packaged app (tests/mac/test.sh) has nobody to press the button.
-            if let Ok(title) = std::env::var("TALKING_CUT_START") {
+            if let Ok(title) = std::env::var("BREEZETAKE_START") {
                 let handle = tauri.handle().clone();
                 std::thread::spawn(move || press_start(&handle, &title, photos));
             }
@@ -281,7 +388,7 @@ fn main() {
                 window
                     .dialog()
                     .message("A video is still being made. If you quit now, it stops. Your original videos are safe.")
-                    .title("Quit Talking Cut?")
+                    .title("Quit Breezetake?")
                     .buttons(MessageDialogButtons::OkCancelCustom("Quit".into(), "Keep going".into()))
                     .show(move |quit| {
                         if quit {
@@ -295,6 +402,10 @@ fn main() {
             view,
             picture,
             set_title,
+            preview,
+            sound,
+            films,
+            photo_file,
             photo_picture,
             add_photos,
             remove_photo,
@@ -313,7 +424,7 @@ fn main() {
             reveal
         ])
         .build(tauri::generate_context!())
-        .expect("starting Talking Cut")
+        .expect("starting Breezetake")
         .run(|handle, event| {
             if let RunEvent::Exit = event {
                 handle.state::<App>().queue.close();

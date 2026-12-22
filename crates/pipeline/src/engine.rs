@@ -88,7 +88,7 @@ impl Engine {
         engine.request(
             "initialize",
             json!({"protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": {"name": "talking-cut", "version": env!("CARGO_PKG_VERSION")}}),
+                "clientInfo": {"name": "breezetake", "version": env!("CARGO_PKG_VERSION")}}),
         )?;
         engine.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         Ok(engine)

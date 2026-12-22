@@ -4,7 +4,7 @@
 // library for every system, is checked against its pinned SHA-256 and only this system's library and
 // the licence notices are kept. Prints the library's path. Debug builds find it there;
 // scripts/build-mac.mjs puts it in the installers. The options
-// `ios` and `android` are Nuzky's, for its phone app, which is not part of Talking Cut.
+// `ios` and `android` are Nuzky's, for its phone app, which is not part of Breezetake.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';

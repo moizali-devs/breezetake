@@ -8,7 +8,9 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::engine::{CANCELLED, EngineConfig};
+use crate::look::{Canvas, Face};
 use crate::photos::{self, Anchor, Placed};
+use crate::preview::{self, Preview};
 use crate::settings::Settings;
 use crate::stages::{self, Clip, Job, Prepared};
 use crate::{Word, errors, models};
@@ -49,6 +51,8 @@ pub struct PhotoCard {
     /// The number of the word it appears on, once the video's words are known and one was chosen.
     pub word: Option<usize>,
     pub seconds: u32,
+    /// Width and height in pixels, once it was opened.
+    pub size: Option<(i64, i64)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,6 +70,10 @@ pub struct Card {
     pub output: Option<PathBuf>,
     /// How long the cut video is, once known.
     pub cut_us: Option<i64>,
+    /// The stretches of the original that stay, once known: where each starts and how long it is.
+    pub kept: Vec<(i64, i64)>,
+    /// The loudness and the face were looked at, for a closer preview.
+    pub studied: bool,
     pub photos: Vec<PhotoCard>,
 }
 
@@ -85,6 +93,10 @@ struct Entry {
     source: PathBuf,
     picture: Option<String>,
     cancel: Arc<AtomicBool>,
+    /// Nobody has studied it yet; false also when that failed.
+    study: bool,
+    sound: Vec<f32>,
+    faces: Vec<Face>,
     prepared: Option<Prepared>,
     /// The checked words; set once the person is done with them.
     fixes: Option<HashMap<usize, String>>,
@@ -225,7 +237,8 @@ impl Queue {
             notify: Box::new(notify),
             stop_setup: Arc::default(),
         });
-        let (opener, worker) = (shared.clone(), shared.clone());
+        let (opener, worker, student) = (shared.clone(), shared.clone(), shared.clone());
+        std::thread::spawn(move || study_all(&student));
         std::thread::spawn(move || open_all(&opener));
         std::thread::spawn(move || work_all(&worker));
         if !ready {
@@ -276,12 +289,17 @@ impl Queue {
                     has_picture: false,
                     output: None,
                     cut_us: None,
+                    kept: Vec::new(),
+                    studied: false,
                     photos: Vec::new(),
                 },
                 photos: HashMap::new(),
                 source,
                 picture: None,
                 cancel: Arc::default(),
+                study: true,
+                sound: Vec::new(),
+                faces: Vec::new(),
                 prepared: None,
                 fixes: None,
                 settings: None,
@@ -309,6 +327,7 @@ impl Queue {
                     error: None,
                     word: None,
                     seconds: photos::SECONDS,
+                    size: None,
                 });
                 let file = self.shared.photo_folder(id).join(format!("{photo}.{ending}"));
                 entry.photos.insert(photo, Photo { original, file, picture: None, anchor: None });
@@ -331,6 +350,10 @@ impl Queue {
 
     pub fn photo_picture(&self, id: u64, photo: u64) -> Option<String> {
         self.shared.lock().entries.iter().find(|e| e.card.id == id)?.photos.get(&photo)?.picture.clone()
+    }
+
+    pub fn photo_file(&self, id: u64, photo: u64) -> Option<PathBuf> {
+        Some(self.shared.lock().entries.iter().find(|e| e.card.id == id)?.photos.get(&photo)?.file.clone())
     }
 
     /// Chooses the word a photo appears on, or none, and how long it stays. Only while the words are shown.
@@ -372,6 +395,7 @@ impl Queue {
                     entry.card.error = None;
                     entry.card.output = None;
                     entry.card.cut_us = None;
+                    entry.card.kept.clear();
                     entry.card.progress = 0.0;
                     entry.card.stage.clear();
                     entry.cancel = Arc::default();
@@ -398,6 +422,8 @@ impl Queue {
             match entry.card.status {
                 Status::Waiting | Status::Checking => {
                     entry.card.status = Status::Ready;
+                    entry.card.cut_us = None;
+                    entry.card.kept.clear();
                     entry.prepared = None;
                     entry.fixes = None;
                 }
@@ -434,6 +460,35 @@ impl Queue {
                 entry.card.status = Status::Waiting;
             }
         });
+    }
+
+    /// The original, for the preview to play.
+    pub fn source(&self, id: u64) -> Option<PathBuf> {
+        self.shared.lock().entries.iter().find(|e| e.card.id == id).map(|e| e.source.clone())
+    }
+
+    /// How loud the original is from start to end, 0 to 1.
+    pub fn sound(&self, id: u64) -> Vec<f32> {
+        self.shared.lock().entries.iter().find(|e| e.card.id == id).map(|e| e.sound.clone()).unwrap_or_default()
+    }
+
+    /// What to draw over the video. `settings` are the options of the window; a video that was started keeps its own.
+    pub fn preview(&self, id: u64, settings: &Settings, fixes: &HashMap<usize, String>) -> Option<Preview> {
+        let state = self.shared.lock();
+        let entry = state.entries.iter().find(|e| e.card.id == id)?;
+        let clip = entry.card.clip.as_ref()?;
+        let started = matches!(entry.card.status, Status::Waiting | Status::Working | Status::Checking);
+        let settings = entry.settings.as_ref().filter(|_| started).unwrap_or(settings);
+        let fixes = entry.fixes.as_ref().unwrap_or(fixes);
+        let wanted: Vec<_> = entry
+            .card
+            .photos
+            .iter()
+            .filter_map(|photo| Some((photo.id, photo.word?, photo.seconds, photo.size?)))
+            .collect();
+        let canvas = Canvas { width: clip.width, height: clip.height };
+        let words = entry.prepared.as_ref().map(|prepared| (prepared, fixes));
+        Some(preview::preview(canvas, &entry.card.title, settings, &entry.faces, words, &wanted))
     }
 
     pub fn output(&self, id: u64) -> Option<PathBuf> {
@@ -489,8 +544,9 @@ fn open_photo(shared: &Shared, id: u64, photo: u64, original: &Path, job: &Job) 
         let Some(card) = entry.card.photos.iter_mut().find(|card| card.id == photo) else { return };
         kept = true;
         match seen {
-            Ok(picture) => {
+            Ok((picture, size)) => {
                 card.status = PhotoStatus::Ready;
+                card.size = Some(size);
                 if let Some(photo) = entry.photos.get_mut(&photo) {
                     photo.picture = Some(picture);
                 }
@@ -518,6 +574,53 @@ fn unopened_photo(shared: &Shared, state: &State) -> Option<(u64, u64, PathBuf, 
         job.cancel = Arc::default();
         Some((entry.card.id, card.id, photo.original.clone(), job))
     })
+}
+
+/// The next video to study. The one being made comes first, because its cuts are shown on its sound; others wait until
+/// nothing is being made. The face model has to be there.
+fn unstudied(shared: &Shared, state: &mut State) -> Option<(u64, Job)> {
+    let is = |e: &Entry, status: &[Status]| status.contains(&e.card.status);
+    let busy = |e: &Entry| is(e, &[Status::Opening, Status::Waiting, Status::Working]);
+    if state.setup.status != SetupStatus::Ready {
+        return None;
+    }
+    let next: &[Status] = if state.entries.iter().any(busy) {
+        &[Status::Working]
+    } else {
+        &[Status::Ready, Status::Checking, Status::Done]
+    };
+    let entry = state.entries.iter_mut().find(|e| e.study && is(e, next))?;
+    entry.study = false;
+    let mut job = shared.job(entry, "study");
+    job.cancel = shared.stop_setup.clone();
+    Some((entry.card.id, job))
+}
+
+fn study_all(shared: &Shared) {
+    loop {
+        let (id, job) = {
+            let mut state = shared.lock();
+            loop {
+                if state.closing {
+                    return;
+                }
+                if let Some(next) = unstudied(shared, &mut state) {
+                    break next;
+                }
+                state = shared.wake.wait(state).unwrap_or_else(|broken| broken.into_inner());
+            }
+        };
+        let studied = stages::study(&job);
+        let _ = std::fs::remove_dir_all(&job.folder);
+        // Without it the preview puts the text at its usual place.
+        if let Ok((sound, faces)) = studied {
+            shared.change(id, |entry| {
+                entry.sound = sound;
+                entry.faces = faces;
+                entry.card.studied = true;
+            });
+        }
+    }
 }
 
 fn open_all(shared: &Shared) {
@@ -655,6 +758,7 @@ fn work(
                 let mut photos = false;
                 shared.change(id, |entry| {
                     entry.card.cut_us = Some(prepared.duration_us);
+                    entry.card.kept = prepared.kept.clone();
                     entry.prepared = Some(prepared.clone());
                     for card in entry.card.photos.iter_mut().filter(|card| card.status != PhotoStatus::Unusable) {
                         photos = true;
@@ -700,6 +804,7 @@ fn work(
             Err(error) if error == CANCELLED || entry.cancel.load(Ordering::Relaxed) => {
                 entry.card.status = Status::Ready;
                 entry.card.cut_us = None;
+                entry.card.kept.clear();
             }
             Err(error) => {
                 entry.card.status = Status::Failed;

@@ -3,10 +3,10 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
+use breezetake_pipeline::models;
 use nuzky_mcp::model_download::{Integrity, download, huggingface};
 use nuzky_mcp::{bridge, transcript, vision_models};
 use serde_json::{Value, json};
-use talking_cut_pipeline::models;
 
 /// Does what the arguments ask for and returns true, or false when they ask for the window.
 pub fn serve() -> bool {
@@ -17,7 +17,7 @@ pub fn serve() -> bool {
         Some("mcp") => {
             env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
             // Opens the project with `nuzky_mcp::tools::Backend` in this process. `--cache` always names a folder.
-            bridge::run_args(&args[1..], std::env::temp_dir().join("talking-cut"))
+            bridge::run_args(&args[1..], std::env::temp_dir().join("breezetake"))
         }
         Some("fetch-models") => {
             if let Err(error) = fetch_models() {

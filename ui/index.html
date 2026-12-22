@@ -2,102 +2,196 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Talking Cut</title>
+  <meta name="color-scheme" content="light dark">
+  <title>Breezetake</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <main>
-    <section id="setup" class="setup" hidden>
-      <div>
-        <strong id="setup-title"></strong>
-        <p id="setup-text"></p>
+<body class="empty">
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <defs>
+      <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+      <symbol id="i-minus" viewBox="0 0 16 16"><path d="M3.2 4.6h9.6M6.4 4.4V3.2h3.2v1.2M4.5 4.6l.6 8.2h5.8l.6-8.2M6.8 7v3.6M9.2 7v3.6"/></symbol>
+      <symbol id="i-play" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M4.8 2.9v10.2c0 .6.6.9 1.1.6l8-5.1c.4-.3.4-.9 0-1.2l-8-5.1c-.5-.3-1.1 0-1.1.6z"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M4.2 3h2.4v10H4.2zM9.4 3h2.4v10H9.4z"/></symbol>
+      <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.4 8.6l3 3 6.2-7"/></symbol>
+      <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 3.4v5.4M8 11.6v.6"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M6 3.6L10.4 8 6 12.4"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 5V4.2C2 3.5 2.5 3 3.2 3h2.6l1.4 1.5h5.6c.7 0 1.2.5 1.2 1.2v5.9c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"/></symbol>
+      <symbol id="i-photo" viewBox="0 0 16 16"><path d="M2.4 4.4c0-.8.5-1.3 1.3-1.3h8.6c.8 0 1.3.5 1.3 1.3v7.2c0 .8-.5 1.3-1.3 1.3H3.7c-.8 0-1.3-.5-1.3-1.3zM2.6 11l3-3.2 2.4 2.4 2-1.9 3.4 3.2M10.3 6.2v.1"/></symbol>
+      <symbol id="i-close" viewBox="0 0 16 16"><path d="M4.6 4.6l6.8 6.8M11.4 4.6l-6.8 6.8"/></symbol>
+    </defs>
+  </svg>
+
+  <nav id="side" aria-label="Your videos">
+    <div class="bar" data-tauri-drag-region></div>
+    <ul id="cards"></ul>
+    <button id="side-add" class="row-add"><svg><use href="#i-plus"/></svg>Add videos</button>
+  </nav>
+
+  <main id="stage">
+    <img id="glow" alt="" aria-hidden="true">
+    <header class="bar" data-tauri-drag-region>
+      <div class="film-name" data-tauri-drag-region><b id="film-name" data-tauri-drag-region></b><span id="film-facts" data-tauri-drag-region></span></div>
+      <div id="versus" class="seg small" role="radiogroup" aria-label="Which video to play" hidden>
+        <label><input type="radio" name="versus" value="before"><span>Before</span></label>
+        <label><input type="radio" name="versus" value="after" checked><span>After</span></label>
+        <i></i>
       </div>
-      <div class="bar"><i id="setup-bar"></i></div>
-      <button id="setup-retry" class="quiet" hidden>Try again</button>
+      <div class="tools">
+        <button id="add" class="tool" title="Add videos" aria-label="Add videos"><svg><use href="#i-plus"/></svg></button>
+        <button id="remove" class="tool" title="Remove this video from the list" aria-label="Remove this video from the list"><svg><use href="#i-minus"/></svg></button>
+      </div>
+    </header>
+
+    <section id="room">
+      <button id="drop" aria-label="Drop your videos here, or click to choose them">
+        <span class="phone demo">
+          <svg class="person" viewBox="0 0 270 480" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <linearGradient id="wall" x1="0" y1="0" x2=".3" y2="1"><stop offset="0" stop-color="#66c5b9"/><stop offset=".5" stop-color="#27908a"/><stop offset="1" stop-color="#0d5a5d"/></linearGradient>
+              <radialGradient id="lamp" cx=".84" cy=".12" r=".75"><stop offset="0" stop-color="#ffe6b8" stop-opacity=".85"/><stop offset=".5" stop-color="#ffe6b8" stop-opacity=".22"/><stop offset="1" stop-color="#ffe6b8" stop-opacity="0"/></radialGradient>
+              <linearGradient id="body" x1=".85" y1="0" x2=".2" y2="1"><stop offset="0" stop-color="#2f9b93"/><stop offset=".45" stop-color="#157170"/><stop offset="1" stop-color="#0a474c"/></linearGradient>
+              <linearGradient id="face" x1=".95" y1=".05" x2=".1" y2=".9"><stop offset="0" stop-color="#8fdccd"/><stop offset=".6" stop-color="#3aa79d"/><stop offset="1" stop-color="#1f8581"/></linearGradient>
+            </defs>
+            <rect width="270" height="480" fill="url(#wall)"/>
+            <rect width="270" height="480" fill="url(#lamp)"/>
+            <path d="M-6 480c0-92 44-134 141-134s141 42 141 134z" fill="url(#body)"/>
+            <rect x="83" y="172" width="104" height="142" rx="52" fill="url(#face)"/>
+          </svg>
+          <span class="words title" style="--size:104;--weight:700;--outline:6;top:20%">Drop your<br>video here</span>
+          <span class="words caption" style="--size:68;--weight:600;--outline:4;top:77%">or click to choose</span>
+        </span>
+        <span class="hush" id="hush" aria-hidden="true"></span>
+        <span class="promise">It cuts the pauses, writes the captions and adds your title.</span>
+      </button>
+
+      <div id="show" hidden>
+        <div id="phone" class="phone">
+          <img id="poster" alt="">
+          <video id="film" playsinline preload="auto"></video>
+          <img id="pop" alt="">
+          <span id="title-words" class="words title"></span>
+          <span id="caption-words" class="words caption"></span>
+          <button id="play" aria-label="Play"><svg class="a"><use href="#i-play"/></svg><svg class="b"><use href="#i-pause"/></svg></button>
+          <span id="tick" aria-hidden="true"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M15 27l8 8 15-17"/></svg></span>
+        </div>
+        <p id="broken" hidden></p>
+      </div>
     </section>
 
-    <button id="drop" class="drop">
-      <span id="wave" class="wave" aria-hidden="true"></span>
-      <strong>Drop your videos here</strong>
-      <span>or click to choose them</span>
-    </button>
+    <section id="strip" hidden>
+      <span id="now" class="time"></span>
+      <div id="track" role="slider" tabindex="0" aria-label="Position in the video" aria-valuemin="0">
+        <div id="pieces"></div>
+        <div id="pins"></div>
+        <i id="head"></i>
+      </div>
+      <span id="total" class="time"></span>
+      <span id="gone"></span>
+    </section>
 
-    <ul id="cards" class="cards"></ul>
+    <section id="setup" hidden>
+      <div><b id="setup-title"></b><span id="setup-text"></span></div>
+      <button id="setup-retry" class="button" hidden>Try again</button>
+      <div class="meter"><i id="setup-bar"></i></div>
+    </section>
+
+    <footer>
+      <span>Your originals never change and never leave this computer.</span>
+      <button id="about-open">Made by Moiz</button>
+    </footer>
   </main>
 
-  <aside>
-    <fieldset id="cuts">
-      <legend>Quiet parts</legend>
-      <div class="pair">
-        <label><input type="radio" name="cuts" value="natural"><span>Natural</span></label>
-        <label><input type="radio" name="cuts" value="tight"><span>Tight</span></label>
-      </div>
-      <p id="cuts-note"></p>
-    </fieldset>
+  <aside id="panel" aria-label="This video">
+    <div class="bar" data-tauri-drag-region><h2 id="panel-title" data-tauri-drag-region>Your video</h2></div>
 
-    <fieldset id="look">
-      <legend>Captions</legend>
-      <div class="looks">
-        <label><input type="radio" name="look" value="classic"><span class="look classic"><b>in the moment</b></span><em>Classic</em></label>
-        <label><input type="radio" name="look" value="quiet"><span class="look soft"><b>I wanna read you the<br>very first entry</b></span><em>Quiet</em></label>
-        <label><input type="radio" name="look" value="box"><span class="look box"><b>in the moment</b></span><em>Box</em></label>
-      </div>
-    </fieldset>
+    <div id="compose" class="scroll">
+      <section id="title-part">
+        <label class="head" for="title">Title</label>
+        <div class="field">
+          <textarea id="title" rows="1" maxlength="120" placeholder="Type a title, or leave it empty"></textarea>
+        </div>
+        <div class="seg" id="title-time" role="radiogroup" aria-label="How long the title stays">
+          <label><input type="radio" name="title" value="stays"><span>Stays on</span></label>
+          <label><input type="radio" name="title" value="fades"><span>Fades after 5 s</span></label>
+          <i></i>
+        </div>
+      </section>
 
-    <fieldset id="title">
-      <legend>Title</legend>
-      <div class="pair">
-        <label><input type="radio" name="title" value="stays"><span>Stays on</span></label>
-        <label><input type="radio" name="title" value="fades"><span>Fades after 5 s</span></label>
-      </div>
-    </fieldset>
+      <section id="photo-part">
+        <h3 class="head">Photos that pop up</h3>
+        <div id="photos" class="photos"></div>
+        <p id="photo-hint" class="note" hidden></p>
+      </section>
 
-    <label class="switch">
-      <span><b>Check the words first</b><small>Read and fix the captions before the video is made</small></span>
-      <input type="checkbox" id="check">
-    </label>
+      <section class="shared">
+        <h3 class="head">Captions</h3>
+        <div class="looks" role="radiogroup" aria-label="How captions look">
+          <label><input type="radio" name="look" value="classic"><span class="look"><span class="words" style="--size:150;--weight:600;--outline:9">in the<br>moment</span></span><em>Classic</em></label>
+          <label><input type="radio" name="look" value="quiet"><span class="look"><span class="words" style="--size:105;--weight:500;--outline:4.6">read you the<br>first entry</span></span><em>Quiet</em></label>
+          <label><input type="radio" name="look" value="box"><span class="look"><span class="words box" style="--size:128;--weight:600;--outline:0">moment</span></span><em>Box</em></label>
+        </div>
+      </section>
 
-    <fieldset>
-      <legend>Finished videos go to</legend>
-      <button id="folder" class="folder" title="Choose another folder"></button>
-    </fieldset>
+      <section class="shared">
+        <h3 class="head">Pauses</h3>
+        <div class="seg" role="radiogroup" aria-label="How pauses are cut">
+          <label><input type="radio" name="cuts" value="natural"><span>Natural</span></label>
+          <label><input type="radio" name="cuts" value="tight"><span>Tight</span></label>
+          <i></i>
+        </div>
+        <p id="cuts-note" class="note"></p>
+      </section>
 
-    <fieldset>
-      <legend>Names and words I use</legend>
-      <p>Spelled your way in the captions.</p>
-      <div id="words" class="chips"></div>
-      <form id="add-word"><input id="new-word" maxlength="40" placeholder="Add a name or word" aria-label="Add a name or word"><button class="quiet">Add</button></form>
-    </fieldset>
+      <section class="shared">
+        <label class="switch"><span>Check the words first<small>Fix a caption before the video is made</small></span><input type="checkbox" id="check" role="switch"></label>
+      </section>
 
-    <button id="about-open" class="link">About Talking Cut</button>
+      <section class="shared">
+        <button id="more" class="more" aria-expanded="false" aria-controls="more-part"><svg><use href="#i-chevron"/></svg>More options</button>
+        <div id="more-part" hidden>
+          <h3 class="head">Save to</h3>
+          <button id="folder" class="folder"><svg><use href="#i-folder"/></svg><span></span><em>Change</em></button>
+          <h3 class="head">Names and words I use</h3>
+          <p class="note">Spelled your way in the captions.</p>
+          <div id="words" class="chips"></div>
+          <form id="add-word"><input id="new-word" maxlength="40" placeholder="Add a name or word" aria-label="Add a name or word"><button class="button">Add</button></form>
+        </div>
+      </section>
+    </div>
+
+    <div id="working" class="scroll" hidden>
+      <p id="work-title"></p>
+      <ol id="steps"></ol>
+    </div>
+
+    <div id="checking" hidden>
+      <div id="tray" class="tray"></div>
+      <p id="help" class="note"></p>
+      <div id="text" class="text" tabindex="-1"></div>
+    </div>
+
+    <div id="foot">
+      <div id="foot-say" aria-live="polite"></div>
+      <div id="foot-meter" class="meter" hidden><i></i></div>
+      <div id="foot-buttons"></div>
+    </div>
   </aside>
 
-  <footer>
-    <span id="summary"></span>
-    <button id="go" class="go" disabled>Make my videos</button>
-  </footer>
-
-  <dialog id="checker">
-    <header>
-      <h2 id="checker-title"></h2>
-      <p id="photo-help">Pick a photo, then click the word where it should appear. To move it, pick it again. When two are close together, the first leaves as the next one comes.</p>
-      <div id="tray" class="tray"></div>
-      <p>Click a word to fix it. Leave it empty to hide it. Words with a dotted line are the ones I was less sure about. The sound never changes.</p>
-    </header>
-    <div id="text" class="text" tabindex="-1" autofocus></div>
-    <footer>
-      <span id="fixed"></span>
-      <button id="later" class="quiet">Not now</button>
-      <button id="finish" class="go">Finish the video</button>
-    </footer>
-  </dialog>
+  <div id="veil" aria-hidden="true"><span></span></div>
+  <div id="toast" role="status"></div>
 
   <dialog id="about">
-    <h2>Talking Cut</h2>
-    <p>Everything happens on this computer. Your videos are never uploaded. The app only goes online once, to download its speech tools.</p>
-    <p>Talking Cut is free software under the GNU General Public License, version 3 or later, and comes with no warranty. You may share it and change it under the same license. Whoever gave you this app also gives you its full source code when you ask.</p>
-    <p>It is a changed version of Nuzky, an open source video editor by Tomáš Mach and contributors (github.com/nuzkyapp/nuzky). The Nuzky project does not make or support this app. Letters: TikTok Sans, SIL Open Font License 1.1.</p>
-    <footer><button id="about-close" class="go">Close</button></footer>
+    <img src="icon.png" alt="" width="96" height="96">
+    <h2>Breezetake</h2>
+    <p class="version" id="version"></p>
+    <p class="maker">Made by Moiz</p>
+    <div class="small">
+      <p>Everything happens on this computer. Your videos are never uploaded. The app goes online once, to download its speech tools.</p>
+      <p>Built on Nuzky, an open source video editor by Tomáš Mach and contributors (github.com/nuzkyapp/nuzky), and changed. The Nuzky project does not make or support this app.</p>
+      <p>Free software under the GNU General Public License, version 3 or later, with no warranty. You may share it and change it under the same license. Whoever gave you this app also gives you its full source code when you ask. Caption letters: TikTok Sans, SIL Open Font License 1.1.</p>
+    </div>
+    <button id="about-close" class="button main">Close</button>
   </dialog>
   <script src="app.js"></script>
 </body>

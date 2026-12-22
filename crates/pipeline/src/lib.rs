@@ -1,4 +1,4 @@
-//! Talking Cut's own part: it drives the Nuzky engine from a dropped video to a finished one.
+//! Breezetake's own part: it drives the Nuzky engine from a dropped video to a finished one.
 //!
 //! The engine runs as a child process that speaks MCP over its standard streams (`engine.rs`), one process per stage.
 //! That keeps a crash in the engine away from the window, makes Cancel immediate, and keeps the face model out of
@@ -10,6 +10,7 @@ pub mod files;
 pub mod look;
 pub mod models;
 pub mod photos;
+pub mod preview;
 pub mod queue;
 pub mod settings;
 pub mod stages;

@@ -1,16 +1,16 @@
-OPENING TALKING CUT THE FIRST TIME
+OPENING BREEZETAKE THE FIRST TIME
 
-1. Drag Talking Cut onto the Applications folder.
-2. Open Talking Cut from Applications. The Mac says it cannot check the app. Click Done, not Move to Trash.
+1. Drag Breezetake onto the Applications folder.
+2. Open Breezetake from Applications. The Mac says it cannot check the app. Click Done, not Move to Trash.
 3. Open System Settings, then Privacy & Security, and scroll down to Security.
-4. Next to the line about Talking Cut, click Open Anyway, then confirm with your password or Touch ID.
+4. Next to the line about Breezetake, click Open Anyway, then confirm with your password or Touch ID.
 
 You only do this once. The Mac asks because the app is not signed with a paid Apple developer account.
 
-The first time it opens, Talking Cut downloads about 1.3 GB of speech tools, so stay online. After that it works
+The first time it opens, Breezetake downloads about 1.3 GB of speech tools, so stay online. After that it works
 without internet. Your videos never leave your Mac.
 
 Needs a Mac with an Apple chip (M1 or newer) and macOS 15 or newer.
 
-Talking Cut is free software under the GNU General Public License, version 3 or later, and comes with no warranty.
+Breezetake is free software under the GNU General Public License, version 3 or later, and comes with no warranty.
 You should have received its source code together with this disk image.

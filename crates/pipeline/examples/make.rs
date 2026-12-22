@@ -1,21 +1,21 @@
 //! Makes one video without the window and keeps the project beside it, to look at what the pipeline decided:
-//! `cargo run -p talking-cut-pipeline --example make -- <engine> <data folder> <work folder> <video> <title> <settings.json>`
+//! `cargo run -p breezetake-pipeline --example make -- <engine> <data folder> <work folder> <video> <title> <settings.json>`
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use talking_cut_pipeline::engine::EngineConfig;
-use talking_cut_pipeline::models;
-use talking_cut_pipeline::settings::Settings;
-use talking_cut_pipeline::stages::{Job, finish, prepare};
+use breezetake_pipeline::engine::EngineConfig;
+use breezetake_pipeline::models;
+use breezetake_pipeline::settings::Settings;
+use breezetake_pipeline::stages::{Job, finish, prepare};
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [engine, data, work, video, title, settings] = args.as_slice() else {
         return Err("give an engine, a data folder, a work folder, a video, a title and a settings file".into());
     };
-    let home = std::env::var("TALKING_CUT_ENGINE_HOME").ok().map(|home| ("USERPROFILE".to_owned(), home));
+    let home = std::env::var("BREEZETAKE_ENGINE_HOME").ok().map(|home| ("USERPROFILE".to_owned(), home));
     // A prebuilt Nuzky used as the engine cannot download the speech files.
     let fetches = !engine.contains("nuzky");
     let engine = EngineConfig { exe: engine.into(), data: data.into(), fetches, env: home.into_iter().collect() };

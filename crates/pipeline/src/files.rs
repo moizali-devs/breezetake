@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn a_taken_name_gets_a_number_and_the_old_file_stays() {
-        let dir = std::env::temp_dir().join(format!("talking-cut-files-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("breezetake-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (i, name) in ["a.mp4", "a (2).mp4", "a (3).mp4"].iter().enumerate() {
             let part = dir.join("part");

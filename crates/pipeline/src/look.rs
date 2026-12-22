@@ -74,23 +74,30 @@ pub fn captions(look: Look) -> CaptionLook {
     }
 }
 
+/// How far the outline of letters of this size reaches.
+pub fn outline(look: Look, size: f64) -> f64 {
+    match look {
+        Look::Classic => size * 4.0 / 66.0,
+        Look::Quiet => size * 2.2 / 50.0,
+        Look::Box => 0.0,
+    }
+}
+
 fn style(look: Look, size: f64, weight: u16, line: f64, unit: f64) -> Value {
     let mut style = json!({"fontFamily": "TikTok Sans", "bold": false, "fontWeight": weight, "color": "#ffffff",
         "strokeColor": "#000000", "fontSize": size * unit, "maxWidth": line * unit});
     let shadow = |opacity: f64, blur: f64| json!({"color": "#000000", "opacity": opacity, "blur": blur, "distance": 3, "angle": -90});
+    style["strokeWidth"] = json!(outline(look, size) * unit);
     match look {
         Look::Classic => {
-            style["strokeWidth"] = json!(size * unit * 4.0 / 66.0);
             style["shadow"] = shadow(0.45, 18.0);
         }
         // The reference has plain white letters, which vanish on a white shirt; a thin outline and a deep, soft
         // shadow keep them readable without looking outlined.
         Look::Quiet => {
-            style["strokeWidth"] = json!(size * unit * 2.2 / 50.0);
             style["shadow"] = shadow(0.8, 22.0);
         }
         Look::Box => {
-            style["strokeWidth"] = json!(0);
             style["background"] = json!("#000000cc");
             style["boxRadius"] = json!(0.3);
         }
@@ -137,6 +144,7 @@ fn balance_one(text: &str, size: f64, weight: u16, line: f64) -> Vec<String> {
 #[derive(Clone, Debug)]
 pub struct Title {
     pub text: String,
+    pub size: f64,
     pub style: Value,
     /// The middle of the title as a share of the picture's height.
     pub y: f64,
@@ -166,6 +174,7 @@ pub fn title(text: &str, look: Look, canvas: Canvas, face_top: Option<f64>) -> O
         let still = covers && face_top.is_some_and(|face| raised + height / 2.0 > face + 0.005);
         found = Some(Title {
             text: lines.join("\n"),
+            size,
             style: style(look, size, 700, 900.0, canvas.unit()),
             y: raised,
             height,

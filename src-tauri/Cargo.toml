@@ -1,25 +1,25 @@
 [package]
-name = "talking-cut"
-version = "0.2.0"
+name = "breezetake"
+version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 description = "Drop talking videos, type a title, get finished videos"
 
 [[bin]]
-name = "talking-cut"
+name = "breezetake"
 path = "src/main.rs"
 
 [features]
 default = ["engine"]
 # The video engine inside the app. Without it the app is only the window and needs a prebuilt engine, named by
-# TALKING_CUT_ENGINE: that is how the window is developed on a computer that cannot compile the engine.
+# BREEZETAKE_ENGINE: that is how the window is developed on a computer that cannot compile the engine.
 engine = ["dep:nuzky-mcp", "dep:nuzky-analysis", "dep:nuzky-vision", "dep:env_logger", "dep:anyhow"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.1", features = [] }
 
 [dependencies]
-talking-cut-pipeline.workspace = true
+breezetake-pipeline.workspace = true
 nuzky-mcp = { workspace = true, optional = true }
 nuzky-analysis = { workspace = true, optional = true }
 nuzky-vision = { workspace = true, optional = true }
@@ -27,7 +27,8 @@ env_logger = { version = "0.11", optional = true }
 anyhow = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2.12.1", features = [] }
+# The private API is only for the see-through panes of the Mac window.
+tauri = { version = "2.12.1", features = ["macos-private-api", "protocol-asset"] }
 tauri-plugin-dialog = "2.8.1"
 tauri-plugin-opener = "2.7.0"
 

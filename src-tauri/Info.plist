@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>Talking Cut opens the videos you drop from your Desktop.</string>
+	<string>Breezetake opens the videos you drop from your Desktop.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>Talking Cut opens the videos you drop from your Documents.</string>
+	<string>Breezetake opens the videos you drop from your Documents.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>Talking Cut opens the videos you drop from your Downloads.</string>
+	<string>Breezetake opens the videos you drop from your Downloads.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>Talking Cut opens the videos you drop from this disk.</string>
+	<string>Breezetake opens the videos you drop from this disk.</string>
 </dict>
 </plist>

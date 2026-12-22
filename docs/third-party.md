@@ -1,10 +1,10 @@
 # Third-party software
 
-What is inside Talking Cut besides its own code, and what to hand over with the app. Much of this page comes from Nuzky's own building guide.
+What is inside Breezetake besides its own code, and what to hand over with the app. Much of this page comes from Nuzky's own building guide.
 
 ## Libraries in the Mac app
 
-`Talking-Cut-<version>-build-info.txt`, made by every build, lists each bundled library with its exact version, licence, source address and checksum. The main ones:
+`Breezetake-<version>-build-info.txt`, made by every build, lists each bundled library with its exact version, licence, source address and checksum. The main ones:
 
 | Library | Licence | For |
 |---|---|---|
@@ -18,7 +18,7 @@ The licence texts are in the app, in `Contents/Resources/licenses`.
 
 ## Fonts, sounds, stickers and the sample video
 
-These are Nuzky's and are built into the engine, also where Talking Cut does not use them.
+These are Nuzky's and are built into the engine, also where Breezetake does not use them.
 
 - **Fonts** (`assets/fonts/`): each under the SIL Open Font License 1.1, with its `OFL.txt` beside it. The app writes in TikTok Sans. `ui/fonts/` holds the same font for the window.
 - **Sounds** (`assets/sounds/`): CC0 1.0. `manifest.json` names each author and source.
@@ -35,7 +35,7 @@ Models are not bundled. At the first start the app downloads four files, about 1
 - [Silero VAD](https://github.com/snakers4/silero-vad), MIT, in ggml's format, for telling speech from quiet;
 - YuNet from the table below, for faces.
 
-The table lists all picture models the engine knows, also those Talking Cut never asks for. The engine downloads them when it needs them from pinned commits or releases, and a file is used only when its size and SHA-256 match (`crates/vision/src/models.rs`). They can be redistributed under these licences:
+The table lists all picture models the engine knows, also those Breezetake never asks for. The engine downloads them when it needs them from pinned commits or releases, and a file is used only when its size and SHA-256 match (`crates/vision/src/models.rs`). They can be redistributed under these licences:
 
 | File | Model | Licence | Source |
 |---|---|---|---|
@@ -63,7 +63,7 @@ wgpu-core creates an empty bind group layout for every device, and wgpu-hal 30.0
 
 The app contains GPL software, so whoever gives somebody the app must also give them:
 
-1. **Talking Cut's complete source**, changes included: `Talking-Cut-<version>-source.tar.gz` from the same build, or the tag's source archive.
+1. **Breezetake's complete source**, changes included: `Breezetake-<version>-source.tar.gz` from the same build, or the tag's source archive.
 2. **The source of the libraries inside it**, in exactly the versions the build info lists, with patches and build recipes. A list or a link to the latest version is not enough. The build keeps Homebrew's recipes in `homebrew-recipes`, and `brew fetch --build-from-source <formula>` downloads the archives while Homebrew still offers that version. ONNX Runtime's source is at the commit the build info names.
 
 Keep the licence texts in the app. Patent permissions, for example for H.264, are a separate matter from copyright licences.

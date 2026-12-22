@@ -21,13 +21,13 @@ pub fn plain(error: &str) -> String {
     } else if has(&["FILE_GONE", "MEDIA_MISSING"]) {
         "The video is no longer where it was. If you moved or renamed it, drop it in again."
     } else if has(&["Permission denied", "Operation not permitted", "os error 13", "os error 5)", "OUTPUT_FOLDER"]) {
-        "I am not allowed to save in that folder. Pick another folder under Options, then press Try again."
+        "I am not allowed to save in that folder. Choose another folder at Save to, then press Try again."
     } else if has(&["NOT_A_VIDEO"]) {
         "This does not look like a video I can open. MOV and MP4 files from a phone or camera work best."
     } else if has(&["ENGINE_STOPPED", "ENGINE_STUCK"]) {
         "The video tool stopped in the middle of this one. Press Try again. Your original video is safe."
     } else if has(&["ENGINE_MISSING"]) {
-        "Part of the app is missing. Install Talking Cut again."
+        "Part of the app is missing. Install Breezetake again."
     } else {
         "Something went wrong with this video. Press Try again. Your original video is safe."
     };

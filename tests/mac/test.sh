@@ -4,7 +4,7 @@
 # moves /opt/homebrew away and installs the app in /Applications.
 set -uo pipefail
 in=$(cd "$1" && pwd); mkdir -p "$2"; out=$(cd "$2" && pwd); here=$(cd "$(dirname "$0")" && pwd)
-app="/Applications/Talking Cut.app"; exe="$app/Contents/MacOS/talking-cut"; bad=0
+app="/Applications/Breezetake.app"; exe="$app/Contents/MacOS/breezetake"; bad=0
 pass() { echo "PASS  $*" | tee -a "$out/results.txt"; }
 fail() { echo "FAIL  $*" | tee -a "$out/results.txt"; bad=1; }
 note() { echo "      $*" | tee -a "$out/results.txt"; }
@@ -16,11 +16,11 @@ check "Homebrew and FFmpeg are gone" bash -c '! ls /opt/homebrew /usr/local/Cell
 
 mount=$(mktemp -d)
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$in"/*.dmg >/dev/null && ls -la "$mount"
-ditto "$mount/Talking Cut.app" "$app" && hdiutil detach "$mount" >/dev/null
+ditto "$mount/Breezetake.app" "$app" && hdiutil detach "$mount" >/dev/null
 
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
 note "bundle $(plist CFBundleIdentifier), version $(plist CFBundleShortVersionString), minimum macOS $(plist LSMinimumSystemVersion)"
-check "bundle identifier" test "$(plist CFBundleIdentifier)" = local.talkingcut.desktop
+check "bundle identifier" test "$(plist CFBundleIdentifier)" = local.breezetake.desktop
 check "minimum macOS is 15" test "$(plist LSMinimumSystemVersion)" = 15.0
 check "codesign --verify --deep --strict" codesign --verify --deep --strict --verbose=2 "$app"
 codesign -dv "$app" 2>&1 | grep -E 'Signature|Identifier' | while read -r line; do note "$line"; done
@@ -45,7 +45,7 @@ shot() { screencapture -x "$out/$1.png" || note "no screenshot: $1"; }
 launch() { # <data folder> <title> <files...>
   local data=$1 title=$2; shift 2
   mkdir -p "$data/finished"; echo "{\"folder\":\"$data/finished\"}" > "$data/settings.json"
-  open -n -a "$app" --env TALKING_CUT_DATA="$data" ${title:+--env TALKING_CUT_START="$title"} \
+  open -n -a "$app" --env BREEZETAKE_DATA="$data" ${title:+--env BREEZETAKE_START="$title"} \
     --stdout "$data/app.out" --stderr "$data/app.err" ${1:+--args "$@"}
 }
 window_up() { pgrep -f "$exe" >/dev/null; }
@@ -63,11 +63,15 @@ finished() { # <data folder> <how many> <seconds>
 }
 
 work=$(mktemp -d)
+# Nothing in it yet, light and then dark.
+launch "$work/empty" ""; sleep 6; shot 0-empty-light; pkill -f "$exe"; sleep 2
 begun=$SECONDS
 # The photos go to the first video, spread over its words.
 cp "$in"/*.heic "$in/cutout.png" "$work/"
 launch "$work/first" "It works on a Mac" "$in/face.mp4" "$in/talk.mov" "$work/hills.heic" "$work/jar-turned.heic" "$work/cutout.png"
 sleep 12; shot 1-first-launch
+# What it looks like on the way, one picture every 20 seconds.
+(n=0; while window_up; do n=$((n + 1)); mkdir -p "$out/on-the-way"; screencapture -x "$out/on-the-way/$(printf %02d $n).png"; sleep 20; done) &
 check "the window's program stays up" window_up
 if finished "$work/first" 2 1200; then pass "two videos, one with three photos, made after a first launch with download, $((SECONDS - begun)) s"; else fail "videos from the window"; fi
 sleep 2; shot 2-finished
@@ -75,29 +79,36 @@ cp "$work"/first/finished/*.mp4 "$out"/ 2>/dev/null
 cp "$work/first/cache/jobs/problems.log" "$out/problems.log" 2>/dev/null
 cat "$work/first/app.err" 2>/dev/null | tail -40
 pkill -f "$exe"; sleep 3
-check "nothing keeps running after quitting" bash -c "! pgrep -f 'talking-cut mcp'"
+check "nothing keeps running after quitting" bash -c "! pgrep -f 'breezetake mcp'"
 
 mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
 cp "$in/talk.mov" "$work/Dragged in.mov"
-hand() { swift "$here/mouse.swift" "$1" "Talking Cut" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
-# The places below are for the 1024 by 768 screen of a GitHub Mac, title bar included.
+hand() { swift "$here/mouse.swift" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
+video_plays() { # the same spot in the middle of the window twice, a moment apart
+  hand key 49 0; sleep 2; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$work/later.png"; hand key 49 0
+  ! cmp -s "$out/$1.png" "$work/later.png"
+}
+defaults write -g AppleInterfaceStyle Dark
+# The places below are counted from the nearest corner of the window, which is as large as the screen allows.
 launch "$work/drop" "" "$in/face.mp4"; sleep 8
-if hand drag 364 600 "$work/Dragged in.mov"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
+if hand drag 330 300 "$work/Dragged in.mov"; then pass "a real drag was taken by the window"; else fail "real drag and drop"; fi
 sleep 4; shot 3-video-dropped
-if hand drag 300 226 "$work/jar-turned.heic"; then pass "a photo was dropped on the first card"; else fail "dropping a photo"; fi
+if hand drag 80 84 "$work/jar-turned.heic"; then pass "a photo was dropped on the first video in the list"; else fail "dropping a photo"; fi
 sleep 5; shot 4-photo-dropped
 check "the app keeps its own copy of the photo" bash -c "ls '$work'/drop/cache/jobs/*-photos/*.heic"
 rm "$work/jar-turned.heic"
-hand click -98 -37
+hand click -150 -37
 sleep 3; shot 5-started
 if finished "$work/drop" 1 200; then pass "the video without photos was made without stopping: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
 sleep 2; shot 6-waiting-for-the-photo
-hand click 623 318; sleep 3; shot 7-words
-hand click 433 399; sleep 2; shot 8-placed
-hand click 770 540; sleep 2
+hand click -75 228; sleep 2; shot 7-placed
+hand click -75 290; sleep 2; shot 8-fixing-a-word
+hand key 53 0; sleep 1
+hand click -150 -37; sleep 2
 if finished "$work/drop" 2 200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
 for made in "$work"/drop/finished/*.mp4; do cp "$made" "$out/drop-$(basename "$made")"; done
-shot 9-drop-finished
+sleep 2; shot 9-drop-finished
+check "the finished video plays in the window" video_plays 9-playing
 pkill -f "$exe"; sleep 2
 
 # What a downloaded copy meets: the Mac should refuse it until Open Anyway.

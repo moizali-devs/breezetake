@@ -1,7 +1,8 @@
 // A person's hand for tests/mac/test.sh. `drag` carries a file onto another app's window with a real drag, which a
-// small window of its own starts; `click` presses the mouse there. x and y are points from the window's top left
+// small window of its own starts; `click` presses the mouse there; `key` brings the app forward and presses the key
+// with the code x. x and y are points from the window's top left
 // corner, or from its bottom right one when negative.
-// swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y>
+// swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0
 import AppKit
 
 let given = CommandLine.arguments
@@ -42,6 +43,17 @@ if given[1] == "click" {
     post(.leftMouseDown, button); usleep(100_000)
     post(.leftMouseUp, button); usleep(300_000)
     print("clicked \(button)")
+    exit(0)
+}
+
+if given[1] == "key" {
+    NSWorkspace.shared.runningApplications.first { $0.localizedName == owner }?.activate()
+    usleep(500_000)
+    for down in [true, false] {
+        CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(given[3])!, keyDown: down)?.post(tap: .cghidEventTap)
+        usleep(80_000)
+    }
+    print("pressed key \(given[3])")
     exit(0)
 }
 

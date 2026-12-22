@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn settings_survive_a_restart_and_a_damaged_file() {
-        let file = std::env::temp_dir().join(format!("talking-cut-settings-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("breezetake-settings-{}.json", std::process::id()));
         let mut settings = Settings { cuts: Cuts::Tight, folder: "x".into(), ..Default::default() };
         settings.words.extend([" gmv ".into(), "".into(), "Glow  Serum".into()]);
         settings.tidy();
