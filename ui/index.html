@@ -102,7 +102,7 @@
 
     <footer>
       <span>Your originals never change or leave this computer.</span>
-      <button id="about-open">Made by Moiz</button>
+      <div><button id="update-open">Check for updates</button><button id="about-open">Made by Moiz</button></div>
     </footer>
   </main>
 
@@ -192,13 +192,22 @@
     <div class="choice"><button id="leave-quit" class="button">Quit</button><button id="leave-stay" class="button main" autofocus>Keep going</button></div>
   </dialog>
 
+  <dialog id="update" aria-labelledby="update-title">
+    <h2 id="update-title" tabindex="-1"></h2>
+    <p id="update-text" aria-live="polite"></p>
+    <ul id="update-notes"></ul>
+    <div id="update-meter" class="meter"><i></i></div>
+    <p id="update-small"></p>
+    <div id="update-buttons" class="choice"></div>
+  </dialog>
+
   <dialog id="about">
     <img src="icon.png" alt="" width="96" height="96">
     <h2>Breezetake</h2>
     <p class="version" id="version"></p>
     <p class="maker">Made by Moiz</p>
     <div class="small">
-      <p>Everything happens on this computer. Your videos are never uploaded. The app goes online once, to download its speech tools.</p>
+      <p>Everything happens on this computer. Your videos are never uploaded. The app goes online to download its speech tools once, and to ask GitHub whether there is a new version when it opens. It tells GitHub nothing about you or your videos.</p>
       <p>Built on Nuzky, an open source video editor by Tomáš Mach and contributors (github.com/nuzkyapp/nuzky), and changed. The Nuzky project does not make or support this app.</p>
       <p>Free software under the GNU General Public License, version 3 or later, with no warranty. You may share it and change it under the same license. Whoever gave you this app also gives you its full source code when you ask. Caption letters: TikTok Sans, SIL Open Font License 1.1.</p>
     </div>

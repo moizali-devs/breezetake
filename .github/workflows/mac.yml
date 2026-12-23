@@ -1,17 +1,42 @@
-# Builds the Mac app and tests the finished disk image. It only runs when somebody presses "Run workflow" on the
-# Actions page.
+# Builds the Mac app, signs its update package, tests both, and publishes them when that was asked for and every test
+# passed. It only runs when somebody presses "Run workflow" on the Actions page. CONTRIBUTING.md says how.
 name: Mac app
 on:
   workflow_dispatch:
     inputs:
+      publish:
+        description: Publish it when the tests pass. Everybody's Check for updates then offers it
+        type: boolean
+        default: false
       tested_run:
-        description: Only test the app that this earlier run built (its number); empty builds a new one
+        description: Use the app that this earlier run built (its number) instead of building a new one
         default: ''
 permissions:
   contents: read
   actions: read
+concurrency: mac-app
+env:
+  BUILT_BY: ${{ inputs.tested_run || github.run_id }}
 jobs:
+  # What would stop the release at the end is said at once.
+  ready:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          version=$(node scripts/version.mjs --check)
+          echo "Version $version"
+          [ "$PUBLISH" = true ] || exit 0
+          test "$GITHUB_REF" = refs/heads/main || { echo "::error::Only main is published"; exit 1; }
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$version is out already. Run node scripts/version.mjs with a higher number"; exit 1
+          fi
   build:
+    needs: ready
     if: inputs.tested_run == ''
     runs-on: macos-15
     timeout-minutes: 45
@@ -41,6 +66,18 @@ jobs:
       - run: cargo test -p breezetake-pipeline --locked
       - name: Build the app and the disk image
         run: node scripts/build-mac.mjs
+      # The update is tested from the version people have. Before there was one with an update button, from this one
+      # built again under a low number.
+      - name: Get an older version to update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName -q .tagName)
+          if [ "$tag" != "v$(node scripts/version.mjs --check)" ] && gh release view "$tag" --json assets -q '.assets[].name' | grep -qx latest.json; then
+            gh release download "$tag" -p '*.dmg' -D target/release/bundle/older
+          else
+            node scripts/build-mac.mjs --older 0.0.1
+          fi
       - name: Make the test clips
         run: |
           mkdir -p target/release/bundle/clips
@@ -59,8 +96,62 @@ jobs:
           name: breezetake-mac
           path: |
             target/release/bundle/dmg/
+            target/release/bundle/older/
             target/release/bundle/clips/
           if-no-files-found: error
+          retention-days: 14
+  # The only job that sees the key which installed apps trust. It runs nothing but Tauri's signing tool.
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: breezetake-mac
+          path: built
+      - name: Make a signature with a key that nobody trusts, for the test
+        run: |
+          mkdir update && cp built/dmg/*.app.tar.gz update/
+          npx tauri signer generate --ci -p test -w "$RUNNER_TEMP/other" >/dev/null
+          npx tauri signer sign -f "$RUNNER_TEMP/other" -p test --app-version "$(node scripts/version.mjs --check)" update/*.app.tar.gz >/dev/null
+          mv update/*.sig update/wrong.sig
+      - name: Sign the update for this version
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri signer sign --app-version "$(node scripts/version.mjs --check)" update/*.app.tar.gz >/dev/null
+      - run: node scripts/latest.mjs update
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: breezetake-update
+          path: update
+          if-no-files-found: error
+          retention-days: 14
+  # The licence asks for the source of every library inside, so there is no release without it.
+  sources:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: breezetake-mac
+          path: built
+      - run: node scripts/third-party-source.mjs built/dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: breezetake-third-party-source
+          path: built/dmg/*-third-party-source.tar
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 14
   # A second Mac that never had the build tools' libraries.
   test:
@@ -74,7 +165,7 @@ jobs:
         with:
           name: breezetake-mac
           path: built
-          run-id: ${{ inputs.tested_run || github.run_id }}
+          run-id: ${{ env.BUILT_BY }}
           github-token: ${{ github.token }}
       - name: Test the packaged app
         run: |
@@ -84,5 +175,81 @@ jobs:
         if: always()
         with:
           name: breezetake-mac-test
+          path: results
+          retention-days: 14
+  # A third one, where an older version updates itself to this one.
+  update:
+    needs: sign
+    if: "!cancelled() && (needs.sign.result == 'success' || inputs.tested_run != '')"
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: breezetake-{mac,update}
+          path: built
+          run-id: ${{ env.BUILT_BY }}
+          github-token: ${{ github.token }}
+      - run: bash tests/mac/update.sh built/breezetake-mac/older/*.dmg built/breezetake-update built/breezetake-mac/clips results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: breezetake-mac-update-test
+          path: results
+          retention-days: 14
+  publish:
+    needs: [ready, sources, test, update]
+    if: "!cancelled() && inputs.publish && needs.ready.result == 'success' && needs.test.result == 'success' && needs.update.result == 'success' && (needs.sources.result == 'success' || inputs.tested_run != '')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: breezetake-{mac,update,third-party-source}
+          path: built
+          run-id: ${{ env.BUILT_BY }}
+          github-token: ${{ github.token }}
+      - name: Publish, all files at once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(jq -r .version built/breezetake-update/latest.json)
+          commit=$(sed -n '1s/.*, commit //p' built/breezetake-mac/dmg/*-build-info.txt)
+          cd built
+          cmp breezetake-mac/dmg/*.app.tar.gz breezetake-update/*.app.tar.gz
+          # People see nothing of it until every file is there.
+          gh release create "v$version" --draft --target "$commit" --title "Breezetake $version" --notes-file breezetake-update/release.md \
+            breezetake-mac/dmg/*.dmg breezetake-mac/dmg/*-source.tar.gz breezetake-mac/dmg/*-build-info.txt \
+            breezetake-third-party-source/*.tar breezetake-update/*.app.tar.gz breezetake-update/*.app.tar.gz.sig breezetake-update/latest.json
+          gh release edit "v$version" --draft=false --latest
+  # What everybody gets now, seen from outside.
+  live:
+    needs: publish
+    if: "!cancelled() && needs.publish.result == 'success'"
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          page=https://github.com/moizali-devs/breezetake/releases/latest/download
+          for try in 1 2 3 4 5; do curl -fsSL "$page/latest.json" -o latest.json && break; sleep 10; done
+          version=$(jq -r .version latest.json); cat latest.json
+          curl -fsSL "$(jq -r '.platforms["darwin-aarch64"].url' latest.json)" -o package.app.tar.gz
+          curl -fsSLO "$page/Breezetake-$version-apple-silicon.dmg"
+          brew install minisign
+          jq -r '.platforms["darwin-aarch64"].signature' latest.json | base64 -d > package.minisig
+          jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > key.pub
+          minisign -V -m package.app.tar.gz -x package.minisig -p key.pub | tee signed.txt
+          grep -q "version:$version" signed.txt
+          bash tests/mac/update.sh live "Breezetake-$version-apple-silicon.dmg" results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: breezetake-mac-live
           path: results
           retention-days: 14

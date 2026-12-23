@@ -14,6 +14,7 @@ pub mod preview;
 pub mod queue;
 pub mod settings;
 pub mod stages;
+pub mod update;
 
 use serde_json::Value;
 

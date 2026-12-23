@@ -83,6 +83,12 @@ You do this once. The Mac asks because the app is signed without a paid Apple de
 
 The first start downloads about 1.3 GB of speech recognition files. After that the app works offline.
 
+## Updates
+
+Click **Check for updates** at the bottom of the window, or in the Breezetake menu on a Mac. If there is a new version you see what is new; **Update now** downloads it, puts it in place of the old one and opens it again. Your settings and the speech files stay. It waits while a video is being made, and asks before words or photos you placed would be lost.
+
+An update is only installed when it carries the signature of this project for exactly that version. Versions before 0.5.0 have no such button: install the newest `.dmg` over them once.
+
 ## How it works
 
 ```mermaid
@@ -107,7 +113,7 @@ The window decides nothing about video. It starts the engine as a separate proce
 | `crates/pipeline/` | Every decision: cuts, captions, title, photos, names, errors. Pure Rust, tested without a video |
 | `crates/engine`, `analysis`, `vision`, `session`, `mcp`, `interchange` | Nuzky's engine |
 | `assets/`, `skills/` | Fonts, sounds, stickers and texts that the engine builds in |
-| `tests/mac/` | The test of the finished disk image, with a real mouse |
+| `tests/mac/` | The tests of the finished disk image and of an update, with a real mouse |
 
 ## Tested
 
@@ -147,7 +153,7 @@ node scripts/build-mac.mjs
 
 The disk image, the source archive and a list of every bundled library land in `target/release/bundle/dmg`. The app needs at least the macOS version it was built on.
 
-**On GitHub, without a Mac.** Open Actions, choose **Mac app** and press **Run workflow**. It builds the app and then tests it on a second Mac. It never runs by itself, because Mac minutes on a private repository count tenfold.
+**On GitHub, without a Mac.** Open Actions, choose **Mac app** and press **Run workflow**. It builds the app and then tests it on a second Mac. It never runs by itself. [CONTRIBUTING.md](CONTRIBUTING.md#publishing-an-update) says how the same button publishes an update.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers working on the code, also on Windows. `cargo test -p breezetake-pipeline` needs only Rust.
 
@@ -162,7 +168,12 @@ The disk image, the source archive and a list of every bundled library land in `
 
 ## Privacy
 
-Videos and photos stay on your computer. There is no account, no tracking and no upload. The app goes online for one thing: downloading the speech recognition files at the first start.
+Videos and photos stay on your computer. There is no account, no tracking and no upload. The app goes online for two things:
+
+- **The speech recognition files**, downloaded from Hugging Face and GitHub at the first start.
+- **Updates.** Each time it opens, and when you click **Check for updates**, it reads [one small file](https://github.com/moizali-devs/breezetake/releases/latest/download/latest.json) on GitHub that names the newest version. As with any website, GitHub sees your internet address. The app sends no version, name, number or anything about your videos. It downloads the update only after you click **Update now**.
+
+Without internet everything else works.
 
 ## Who made what
 

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Builds "Breezetake" for Apple Silicon and puts it in a disk image: `node scripts/build-mac.mjs` on a Mac set up as
 // README.md says. The app is signed ad hoc, not by an Apple developer account. Beside the image go this program's
-// source and a list of where every bundled library came from, which have to travel with it (README.md, Licence).
+// source and a list of where every bundled library came from, which have to travel with it (README.md, Licence), and the
+// package that the app updates itself with, not signed yet.
+// `--older 0.0.1` makes only a disk image that says it is that version, in the folder `older`: tests/mac/update.sh
+// updates it.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -14,7 +17,9 @@ process.chdir(root);
 const target = path.resolve(process.env.CARGO_TARGET_DIR || 'target');
 const run = (command, args) => execFileSync(command, args, { stdio: 'inherit' });
 const output = (command, args) => execFileSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 28 }).trim();
-const { version, productName } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+const older = process.argv[2] === '--older' && process.argv[3];
+const { productName, ...settings } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+const version = older || settings.version;
 
 // ONNX Runtime is opened when faces are looked for, so nothing links it; bundle-macos-libs.py copies it.
 const ort = await fetchOnnxRuntime();
@@ -29,14 +34,14 @@ const resources = Object.fromEntries([
 ]);
 mkdirSync(target, { recursive: true });
 const config = path.join(target, 'bundle-config.json');
-writeFileSync(config, JSON.stringify({ bundle: { resources } }, null, 2));
+writeFileSync(config, JSON.stringify({ version, bundle: { resources } }, null, 2));
 run(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'build', '--bundles', 'app', '--config', config, '--', '--locked']);
 
 const bundle = path.join(target, 'release', 'bundle');
 const app = path.join(bundle, 'macos', `${productName}.app`);
 run('python3', ['scripts/bundle-macos-libs.py', app, ort.library]);
 
-const out = path.join(bundle, 'dmg');
+const out = path.join(bundle, older ? 'older' : 'dmg');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 const name = `${productName.replaceAll(' ', '-')}-${version}`;
@@ -56,6 +61,11 @@ try {
   rmSync(stage, { recursive: true, force: true });
 }
 
+if (older) process.exit();
+
+// Without the ._ files that a Mac adds for its own attributes: they would break the signature.
+execFileSync('tar', ['-czf', path.join(out, `${name}-apple-silicon.app.tar.gz`), '-C', path.dirname(app), path.basename(app)],
+  { stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' } });
 run('git', ['archive', '--format=tar.gz', `--prefix=${name}/`, '-o', path.join(out, `${name}-source.tar.gz`), 'HEAD']);
 // Each copied library's Homebrew folder names its formula and version.
 const libraries = readFileSync(path.join(app, 'Contents/Resources/bundled-libraries.txt'), 'utf8').trim();

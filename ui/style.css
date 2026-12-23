@@ -210,8 +210,10 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 
 #stage footer { height: 30px; flex: none; display: flex; justify-content: space-between; gap: 16px; padding: 0 22px 6px; align-items: center; font-size: 11px; color: var(--soft); white-space: nowrap; }
 #stage footer span { overflow: hidden; text-overflow: ellipsis; }
-#about-open { border-radius: 4px; padding: 1px 4px; margin-right: -4px; font-weight: 500; }
-#about-open:hover { color: var(--ink); }
+#stage footer div { display: flex; gap: 10px; margin-right: -4px; }
+#stage footer button { border-radius: 4px; padding: 1px 4px; font-weight: 500; font-variant-numeric: tabular-nums; }
+#stage footer button:hover { color: var(--ink); }
+#stage footer #update-open.news { color: var(--accent-ink); font-weight: 600; }
 
 /* Nothing dropped yet. The place to drop a video looks like one. */
 #drop { position: absolute; inset: 0; width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; outline-offset: -8px; border-radius: 20px; }
@@ -396,6 +398,13 @@ dialog .small p { margin-bottom: 8px; }
 dialog .button { margin-top: 8px; min-width: 110px; }
 #leave { width: 340px; }
 #leave p { margin-top: 8px; color: var(--soft); }
+#update { width: 380px; }
+#update p { margin-top: 8px; color: var(--soft); }
+#update h2:focus { outline: none; }
+#update-notes { margin: 14px 0 0; padding: 12px 14px 12px 28px; max-height: 190px; overflow-y: auto; border-radius: 10px; background: var(--fill); text-align: left; }
+#update-notes li + li { margin-top: 6px; }
+#update-meter { margin: 16px 0 6px; }
+#update #update-small { font-size: 11px; }
 .choice { display: flex; gap: 10px; margin-top: 12px; }
 .choice .button { flex: 1; }
 

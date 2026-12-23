@@ -830,6 +830,7 @@ const seen = new Map();
 const made = new Map();
 function show(next) {
   view = next;
+  showUpdate();
   const { setup, cards } = view;
   const fresh = cards.filter((card) => !seen.has(card.id));
   if (!cards.some((card) => card.id === chosen)) chosen = cards[0]?.id ?? null;
@@ -1103,6 +1104,7 @@ const acts = {
   reveal: () => { const card = current(); if (card?.output && ['done', 'failed'].includes(card.status)) reveal(card.id); },
   remove: () => { if (chosen !== null) remove(chosen); },
   about: () => { if (!$('about').open) $('about').showModal(); },
+  updates: () => openUpdate(),
 };
 $('drop').onclick = $('add').onclick = $('side-add').onclick = acts.add;
 $('remove').onclick = acts.remove;
@@ -1117,7 +1119,7 @@ listen('quit', ({ payload: words }) => {
   if (!$('leave').open) $('leave').showModal();
 });
 $('setup-retry').onclick = () => invoke('retry_setup');
-listen('menu', ({ payload }) => acts[payload]?.());
+listen('menu', ({ payload }) => { if (update.state !== 'installing') acts[payload]?.(); });
 addEventListener('keydown', (event) => {
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) && !['radio', 'checkbox'].includes(event.target.type);
   if (event.key === ' ' && !typing && event.target.tagName !== 'BUTTON' && event.target.type !== 'checkbox' && current()) {
@@ -1206,6 +1208,116 @@ listen('already', async ({ payload: ids }) => {
 });
 listen('settings', ({ payload }) => { settings = payload; folderBad(''); showSettings(); });
 listen('changed', refresh);
-window.__TAURI__.app.getVersion().then((version) => { $('version').textContent = `Version ${version}`; });
+
+// ---- A new version of the app -----------------------------------------------------------------------------------
+// The page asks GitHub when it opens and otherwise only does what is clicked: look, then download and install.
+const update = { state: 'none', version: '', offer: null, place: null, done: 0, total: 0, error: '', key: '' };
+const busy = () => view.cards.some(making);
+function showUpdate() {
+  const { state, version, offer } = update;
+  const share = update.total ? update.done / update.total : 0;
+  const news = offer ? { downloading: `Updating, ${Math.round(share * 100)}%`, ready: 'Finish the update' }[state] ?? `Update to ${offer.version}` : '';
+  $('update-open').textContent = news || 'Check for updates';
+  $('update-open').classList.toggle('news', !!news);
+  const mb = (bytes) => (bytes / 1e6).toFixed(0);
+  if (state === 'downloading') {
+    $('update-meter').firstElementChild.style.transform = `scaleX(${share})`;
+    $('update-small').textContent = update.total ? `${mb(update.done)} of ${mb(update.total)} MB` : 'Starting';
+  }
+  const wait = busy() && ['found', 'ready'].includes(state);
+  const key = JSON.stringify([state, version, offer, update.place, update.error, wait]);
+  if (key === update.key) return;
+  update.key = key;
+  const close = () => $('update').close();
+  const no = (text, onclick = close) => button(text, onclick);
+  const yes = (text, onclick, off = false) => Object.assign(button(text, onclick, 'main'), { disabled: off });
+  const have = `You have Breezetake ${version}.`;
+  const waits = 'A video is being made. You can update when it is done.';
+  const [head, text, small, buttons] = {
+    none: () => ['', '', '', []],
+    checking: () => ['Looking for a new version', have, '', [no('Close')]],
+    latest: () => ['You are up to date', `Breezetake ${version} is the newest version.`, '', [yes('Done', close)]],
+    found: () => (update.place ? [`Breezetake ${offer.version} is here`, update.place, '', [yes('Close', close)]]
+      : [`Breezetake ${offer.version} is here`, wait ? waits : have,
+        'It is downloaded from GitHub, put in place of this one and opened. Your settings and finished videos stay.',
+        [no('Not now'), yes('Update now', downloadUpdate, wait)]]),
+    downloading: () => [`Getting Breezetake ${offer.version}`, 'You can go on working. It opens again by itself when nothing is unfinished.', $('update-small').textContent, [no('Stop', () => invoke('stop_update')), yes('Hide', close)]],
+    ready: () => ['Ready to install', wait ? waits : 'Breezetake closes for a moment and opens again.', '', [no('Not now'), yes('Install', () => installUpdate(false), wait)]],
+    words: () => ['Install the update now?', 'You are not done yet. The words you fixed and the photos you placed are lost when Breezetake opens again.', '',
+      [no('Install anyway', () => installUpdate(true)), yes('Keep going', () => { setUpdate('ready'); close(); })]],
+    installing: () => [`Installing Breezetake ${offer.version}`, 'It opens again by itself in a moment.', '', []],
+    failed: () => ['That did not work', update.error, '', [no('Close'), yes('Try again', () => retryUpdate(offer))]],
+  }[state]();
+  $('update-title').textContent = head;
+  $('update-text').textContent = text;
+  const lines = state === 'found' ? offer.notes : [];
+  $('update-notes').replaceChildren(...lines.map((line) => make('li', { textContent: line })));
+  $('update-notes').hidden = !lines.length;
+  $('update-meter').hidden = state !== 'downloading';
+  $('update-small').textContent = small;
+  $('update-small').hidden = !small;
+  $('update-buttons').replaceChildren(...buttons);
+  $('update-buttons').hidden = !buttons.length;
+  if ($('update').open) focusUpdate();
+}
+const focusUpdate = () => ($('update-buttons').querySelector('.main:not(:disabled)') ?? $('update-title')).focus();
+function setUpdate(state, more = {}) {
+  Object.assign(update, { state }, more);
+  showUpdate();
+}
+function openUpdate() {
+  if (document.querySelector('dialog[open]')) return;
+  $('update').showModal();
+  // What was found when the app opened can be old by now.
+  if (['downloading', 'ready', 'installing'].includes(update.state)) focusUpdate(); else checkUpdate();
+}
+async function checkUpdate() {
+  if (update.state === 'checking') return;
+  const known = update.offer;
+  setUpdate('checking');
+  try {
+    const offer = await invoke('check_update');
+    const place = offer && await invoke('update_place');
+    setUpdate(offer ? 'found' : 'latest', { offer, place });
+  } catch (error) { setUpdate('failed', { offer: known, error }); }
+}
+// The answer from GitHub may be better now, so it is asked again. Yes was said to this version only.
+async function retryUpdate(offer) {
+  await checkUpdate();
+  if (offer && update.state === 'found' && !update.place && update.offer.version === offer.version) downloadUpdate();
+}
+async function downloadUpdate() {
+  setUpdate('downloading', { done: 0, total: 0 });
+  try {
+    if (!await invoke('download_update')) { setUpdate('found'); return; }
+  } catch (error) { setUpdate('failed', { error }); return; }
+  // Who hid the window or began something else in the meantime is not interrupted.
+  if ($('update').open && !busy()) installUpdate(false); else setUpdate('ready');
+}
+async function installUpdate(lose) {
+  await closeWord();
+  setUpdate('installing');
+  try {
+    const left = await invoke('install_update', { lose });
+    if (left) setUpdate(left === 'words' ? 'words' : 'ready');
+  } catch (error) { setUpdate('failed', { error }); $('update').open || $('update').showModal(); }
+}
+$('update-open').onclick = openUpdate;
+$('update').oncancel = (event) => { if (update.state === 'installing') event.preventDefault(); };
+$('update').onclose = () => { if (['latest', 'failed'].includes(update.state)) setUpdate(update.offer ? 'found' : 'none'); };
+listen('update', ({ payload }) => { if (update.state === 'downloading') setUpdate('downloading', payload); });
+window.__TAURI__.app.getVersion().then((version) => {
+  update.version = version;
+  $('version').textContent = `Version ${version}`;
+  if (localStorage.version && localStorage.version !== version) toast(`Breezetake is now version ${version}.`);
+  localStorage.version = version;
+});
+// Quietly: without internet nobody hears of it.
+setTimeout(async () => {
+  if (update.state !== 'none') return;
+  const offer = await invoke('check_update').catch(() => null);
+  if (!offer || update.state !== 'none') return;
+  setUpdate('found', { offer });
+}, 3000);
 invoke('settings').then((saved) => { settings = saved; showSettings(); });
 refresh();

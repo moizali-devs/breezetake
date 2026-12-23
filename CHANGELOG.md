@@ -2,6 +2,13 @@
 
 Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha.
 
+## 0.5.0, 24 December 2026
+
+- Breezetake updates itself. Click Check for updates at the bottom of the window. When there is a new version, it shows what is new and asks before it downloads anything.
+- When the app opens it asks GitHub once whether there is a new version, and shows that in the same place. Nothing else is sent, and without internet nothing happens.
+- An update waits while a video is being made and asks before words or photos would be lost. Your settings and the speech tools stay.
+- Only an update signed by the maker of Breezetake is installed. When something goes wrong, the version you have stays as it is.
+
 ## 0.4.0, 24 December 2026
 
 - Drag a photo anywhere on the video, and pull one of its corners to make it larger or smaller. The finished video has it in the same place and size. Reset photo puts it back where the app had it.

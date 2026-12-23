@@ -1,6 +1,6 @@
 [package]
 name = "breezetake"
-version = "0.4.0"
+version = "0.5.0"
 edition.workspace = true
 license.workspace = true
 description = "Drop talking videos, type a title, get finished videos"
@@ -31,6 +31,8 @@ serde_json.workspace = true
 tauri = { version = "2.12.1", features = ["macos-private-api", "protocol-asset"] }
 tauri-plugin-dialog = "2.8.1"
 tauri-plugin-opener = "2.7.0"
+# Pinned to its minor version, because src/update.rs sets up its HTTP client.
+tauri-plugin-updater = "~2.14.1"
 
 # Speech recognition on the graphics card through Vulkan; on a Mac it uses Metal.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]

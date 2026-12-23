@@ -3,6 +3,7 @@
 //! to the window's pipeline (`crates/pipeline/src/engine.rs`), and with `fetch-models` it downloads the models.
 #[cfg(feature = "engine")]
 mod engine;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,6 +22,8 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+
+use update::Updates;
 
 struct App {
     queue: Queue,
@@ -123,7 +126,10 @@ fn set_title(app: State<App>, id: u64, title: String) {
 /// Starts one video or every one that is ready, unless finished videos cannot be saved: then it says why. Not on the
 /// window's own thread, because a folder on a network can take a while to answer.
 #[tauri::command(async)]
-fn start(app: State<App>, id: Option<u64>) -> Result<(), String> {
+fn start(app: State<App>, updates: State<Updates>, id: Option<u64>) -> Result<(), String> {
+    if updates.installing() {
+        return Err("Breezetake is being updated. It opens again in a moment.".to_owned());
+    }
     let settings = app.options();
     files::can_save(&settings.folder).map_err(|error| errors::plain(&error))?;
     app.queue.start(id, &settings);
@@ -312,6 +318,7 @@ fn menus(handle: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     };
     let app = SubmenuBuilder::new(handle, "Breezetake")
         .item(&item("about", "About Breezetake", "")?)
+        .item(&item("updates", "Check for Updates\u{2026}", "")?)
         .separator()
         .services()
         .separator()
@@ -367,6 +374,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Updates::default())
         .setup(|tauri| {
             // Tests keep their files away from the person's own.
             let own = std::env::var_os("BREEZETAKE_DATA").map(PathBuf::from);
@@ -468,13 +477,19 @@ fn main() {
             save_settings,
             pick_videos,
             pick_folder,
-            reveal
+            reveal,
+            update::check_update,
+            update::update_place,
+            update::download_update,
+            update::stop_update,
+            update::install_update
         ])
         .build(tauri::generate_context!())
         .expect("starting Breezetake")
         .run(|handle, event| {
             if let RunEvent::Exit = event {
                 handle.state::<App>().queue.close();
+                update::reopen(&handle.state::<Updates>());
             }
         });
 }

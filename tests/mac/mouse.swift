@@ -6,7 +6,11 @@
 // place on the screen.
 // swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0 [cmd]
 //   | pull <app name> <x> <y> <to x> <to y> | look <screenshot> <x> <y>
+// `read` prints the text on a screenshot, `press` finds a text on the screen now and clicks it. With | between them,
+// any of several texts will do.
+//   | read <screenshot> | press <text>
 import AppKit
+import Vision
 
 let given = CommandLine.arguments
 let file = URL(fileURLWithPath: given.count > 5 ? given[5] : "/")
@@ -34,6 +38,55 @@ if given[1] == "look" {
     guard let colour = picture.colorAt(x: Int(Double(given[3])! * dots), y: Int(Double(given[4])! * dots))?.usingColorSpace(.sRGB) else { print("no colour"); exit(2) }
     print(Int(colour.redComponent * 255), Int(colour.greenComponent * 255), Int(colour.blueComponent * 255))
     exit(0)
+}
+
+struct Line { let text: String; let find: (String) -> CGRect? }
+/// The lines on a picture. Places are shares of its size, from the lower left corner.
+func lines(_ path: String) -> [Line] {
+    guard let data = FileManager.default.contents(atPath: path), let picture = NSBitmapImageRep(data: data)?.cgImage else { return [] }
+    // Small letters are read better when they are larger.
+    let (w, h) = (picture.width * 2, picture.height * 2)
+    let paper = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    paper.interpolationQuality = .high
+    paper.draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    request.minimumTextHeight = 0.005
+    try? VNImageRequestHandler(cgImage: paper.makeImage()!).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first }.map { best in
+        Line(text: best.string) { text in
+            guard let range = best.string.range(of: text, options: .caseInsensitive) else { return nil }
+            return try? best.boundingBox(for: range)?.boundingBox
+        }
+    }
+}
+if given[1] == "read" {
+    print(lines(owner).map(\.text).joined(separator: "\n"))
+    exit(0)
+}
+if given[1] == "press" {
+    let shot = NSTemporaryDirectory() + "press.png"
+    let camera = Process()
+    camera.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    camera.arguments = ["-x", shot]
+    try! camera.run(); camera.waitUntilExit()
+    let found = lines(shot)
+    for text in owner.split(separator: "|").map(String.init) {
+        // A line that is only this text is a button; the same words inside a sentence are not.
+        let line = found.first { $0.text.caseInsensitiveCompare(text) == .orderedSame } ?? found.first { $0.find(text) != nil }
+        guard let box = line?.find(text) else { continue }
+        let screen = NSScreen.screens[0].frame
+        let at = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+        for (type, pause) in [(CGEventType.mouseMoved, 300_000), (.leftMouseDown, 100_000), (.leftMouseUp, 300_000)] {
+            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(useconds_t(pause))
+        }
+        print("pressed \(text) at \(at)")
+        exit(0)
+    }
+    print("not on the screen: \(owner)")
+    exit(1)
 }
 
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as! [[String: Any]]
