@@ -106,4 +106,18 @@ mod tests {
         assert_eq!(Settings::load(&file, "y".into()), Settings { folder: "y".into(), ..Default::default() });
         std::fs::remove_file(file).unwrap();
     }
+
+    #[test]
+    fn settings_of_version_0_3_1_are_read() {
+        let file = std::env::temp_dir().join(format!("breezetake-settings-031-{}.json", std::process::id()));
+        let saved = r#"{"cuts": "tight", "look": "box", "title_fades": true, "check_words": true,
+            "words": ["GMV", "Glow Serum"], "folder": "x"}"#;
+        std::fs::write(&file, saved).unwrap();
+        let now = Settings::load(&file, "y".into());
+        let words = vec!["GMV".to_owned(), "Glow Serum".to_owned()];
+        let folder = "x".into();
+        let is = Settings { cuts: Cuts::Tight, look: Look::Box, title_fades: true, check_words: true, words, folder };
+        assert_eq!(now, is);
+        std::fs::remove_file(file).unwrap();
+    }
 }

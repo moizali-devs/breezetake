@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::engine::{CANCELLED, EngineConfig};
-use crate::look::{Canvas, Face};
+use crate::look::{Canvas, Face, Spot};
 use crate::photos::{self, Anchor, Placed};
 use crate::preview::{self, Preview};
 use crate::settings::Settings;
@@ -54,6 +54,8 @@ pub struct PhotoCard {
     pub seconds: u32,
     /// Width and height in pixels, once it was opened.
     pub size: Option<(i64, i64)>,
+    /// Where the person dragged it and how large. It stays, whatever word the photo is on.
+    pub spot: Option<Spot>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -144,7 +146,7 @@ struct Recipe {
     look: Look,
     cuts: Cuts,
     names: Vec<String>,
-    photos: Vec<(u64, Option<usize>, u32)>,
+    photos: Vec<(u64, Option<usize>, u32, Option<Spot>)>,
     fixes: BTreeMap<usize, String>,
 }
 
@@ -164,7 +166,7 @@ impl Entry {
             look: settings.look,
             cuts: settings.cuts,
             names: settings.words.clone(),
-            photos: photos.map(|photo| (photo.id, photo.word, photo.seconds)).collect(),
+            photos: photos.map(|photo| (photo.id, photo.word, photo.seconds, photo.spot)).collect(),
             fixes: self.card.fixes.clone(),
         }
     }
@@ -477,6 +479,7 @@ impl Queue {
                     word: None,
                     seconds: photos::SECONDS,
                     size: None,
+                    spot: None,
                 });
                 let file = self.shared.photo_folder(id).join(format!("{photo}.{ending}"));
                 entry.photos.insert(photo, Photo { original, file, picture: None, anchor: None });
@@ -520,6 +523,24 @@ impl Queue {
             card.word = word.filter(|_| anchor.is_some());
             if let Some(photo) = entry.photos.get_mut(&photo) {
                 photo.anchor = anchor;
+            }
+        });
+    }
+
+    /// Puts a photo where the person dragged it, or as near as it fits; `None` leaves its place to the layout again. Also
+    /// after the video is finished, which it then differs from.
+    pub fn move_photo(&self, id: u64, photo: u64, spot: Option<Spot>) {
+        self.shared.change(id, |entry| {
+            if entry.drawing() {
+                return;
+            }
+            let Some(clip) = &entry.card.clip else { return };
+            let canvas = Canvas { width: clip.width, height: clip.height };
+            let Some(card) = entry.card.photos.iter_mut().find(|card| card.id == photo) else { return };
+            let Some(size) = card.size else { return };
+            match spot {
+                None => card.spot = None,
+                Some(spot) => card.spot = spot.inside(size, canvas).or(card.spot),
             }
         });
     }
@@ -653,7 +674,7 @@ impl Queue {
             .card
             .photos
             .iter()
-            .filter_map(|photo| Some((photo.id, photo.word?, photo.seconds, photo.size?)))
+            .filter_map(|photo| Some((photo.id, photo.word?, photo.seconds, photo.size?, photo.spot)))
             .collect();
         let canvas = Canvas { width: clip.width, height: clip.height };
         let words = entry.prepared.as_ref().map(|prepared| (prepared, &entry.card.fixes));
@@ -1039,7 +1060,8 @@ fn placed(entry: &Entry) -> Vec<Placed> {
     let ready = entry.card.photos.iter().filter(|card| card.status == PhotoStatus::Ready);
     ready
         .filter_map(|card| {
-            Some(Placed { file: entry.photos.get(&card.id)?.file.clone(), word: card.word?, seconds: card.seconds })
+            let file = entry.photos.get(&card.id)?.file.clone();
+            Some(Placed { file, word: card.word?, seconds: card.seconds, spot: card.spot })
         })
         .collect()
 }
@@ -1145,6 +1167,64 @@ mod tests {
         // Given back as it was heard.
         queue.fix_word(1, 0, None);
         done(&[(3, "too")], Some(2));
+    }
+
+    #[test]
+    fn a_dragged_photo_keeps_its_place_through_everything() {
+        let (queue, natural) = (queue(), Settings::default());
+        let tight = Settings { cuts: Cuts::Tight, ..natural.clone() };
+        queue.add_photos(1, vec!["a.jpg".into()]);
+        let photo = card(&queue, &natural).photos[0].id;
+        let spot = Spot { x: 0.3, y: 0.7, width: 0.4 };
+        let is = |settings: &Settings| card(&queue, settings).photos[0].spot;
+        // Not before it was looked at.
+        queue.move_photo(1, photo, Some(spot));
+        assert_eq!(is(&natural), None);
+        queue.shared.change(1, |entry| {
+            entry.card.clip = Some(Clip { width: 1080, height: 1920, ..Clip::default() });
+            entry.card.photos[0].size = Some((3000, 4000));
+            entry.card.photos[0].status = PhotoStatus::Ready;
+        });
+        queue.start(Some(1), &natural);
+        check(&queue, S / 2);
+        queue.place_photo(1, photo, Some(2), 3);
+        queue.move_photo(1, photo, Some(spot));
+        assert_eq!(is(&natural), Some(spot));
+        // Another word, another time, a corrected word.
+        queue.place_photo(1, photo, Some(1), 5);
+        queue.fix_word(1, 3, Some("too".into()));
+        assert_eq!(is(&natural), Some(spot));
+        // Stopped and started again with other cuts, removed and put back.
+        queue.cancel(1);
+        queue.start(Some(1), &tight);
+        check(&queue, S / 5);
+        queue.hide(1);
+        assert!(queue.restore(1));
+        let now = card(&queue, &tight);
+        assert_eq!((now.photos[0].spot, now.photos[0].word, now.photos[0].seconds), (Some(spot), Some(1), 5));
+        // The finished video gets it, and while that is drawn it stays.
+        queue.words_checked(1);
+        queue.move_photo(1, photo, None);
+        assert_eq!(placed(&queue.shared.lock().entries[0])[0].spot, Some(spot));
+        finish(&queue, &tight);
+        assert!(!card(&queue, &tight).changed);
+        // Moved after that the video is not the same any more, until the photo is back.
+        queue.move_photo(1, photo, Some(Spot { x: 0.31, ..spot }));
+        let now = card(&queue, &tight);
+        assert!(now.changed && !now.recut);
+        assert_eq!(queue.preview(1, &tight).unwrap().photos[0].x, 0.31);
+        queue.move_photo(1, photo, Some(spot));
+        assert!(!card(&queue, &tight).changed);
+        queue.move_photo(1, photo, None);
+        assert!(card(&queue, &tight).changed && !queue.preview(1, &tight).unwrap().photos[0].own);
+        // Made again it is where it was put last.
+        queue.move_photo(1, photo, Some(Spot { x: 9.0, ..spot }));
+        queue.start(Some(1), &natural);
+        check(&queue, S / 2);
+        assert_eq!(is(&natural), Some(Spot { x: 0.8, ..spot }));
+        // Nonsense is not taken.
+        queue.move_photo(1, photo, Some(Spot { y: f64::NAN, ..spot }));
+        assert_eq!(is(&natural), Some(Spot { x: 0.8, ..spot }));
     }
 
     #[test]

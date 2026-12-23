@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::Word;
+use crate::look::Spot;
 
 pub const TYPES: [&str; 6] = ["jpg", "jpeg", "png", "heic", "heif", "webp"];
 /// How long a photo stays when the person does not choose.
@@ -71,6 +72,8 @@ pub struct Placed {
     pub file: PathBuf,
     pub word: usize,
     pub seconds: u32,
+    /// Where the person dragged it; none leaves it to the layout.
+    pub spot: Option<Spot>,
 }
 
 /// When a photo is on screen.

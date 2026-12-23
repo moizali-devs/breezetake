@@ -104,6 +104,9 @@ sleep 3; shot 5-started
 if finished "$work/drop" 1 200; then pass "the video without photos was made without stopping: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
 sleep 2; shot 6-waiting-for-the-photo
 hand click -75 228; sleep 2; shot 7-placed
+# The photo is dragged down to the right edge, then made smaller at its upper left corner. The one across stays there.
+hand pull 424 200 504 300; sleep 1; shot 7-dragged
+hand pull 367 234 447 334; sleep 1; shot 7-resized
 hand click -75 290; sleep 2; shot 8-fixing-a-word
 hand key 53 0; sleep 1
 # Command and W, then Command and Q: both ask, and Return is the safe answer.
@@ -112,6 +115,9 @@ hand key 36 0; sleep 1; hand key 12 0 cmd; sleep 2; hand key 36 0; sleep 2; shot
 check "closing or quitting in the middle of the words asks, and Return stays" window_up
 hand click -150 -37; sleep 2
 if finished "$work/drop" 2 200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
+# The photo's rose edge is where it was put, and not where the app had it. It is there from about 7 to 10 seconds on.
+rose() { local r g b; read -r r g b < <(swift "$here/mouse.swift" look "$work/drop/finished/face edited.mp4" "$1" "$2" 8.5 2>/dev/null); note "colour at $1 $2: $r $g $b"; [ "${r:-0}" -gt 200 ] && [ "$g" -gt 110 ] && [ "$g" -lt 215 ] && [ $((r - g)) -gt 20 ] && [ $((g - b)) -gt -10 ]; }
+if rose 0.64 0.62 && ! rose 0.2 0.45 && ! rose 0.35 0.6; then pass "the photo is in the video where it was dragged, and smaller"; else fail "the place of the dragged photo"; fi
 for made in "$work"/drop/finished/*.mp4; do cp "$made" "$out/drop-$(basename "$made")"; done
 sleep 2; shot 9-drop-finished
 check "the finished video plays in the window" video_plays 9-playing

@@ -2,6 +2,15 @@
 
 Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha.
 
+## 0.4.0, 24 December 2026
+
+- Drag a photo anywhere on the video, and pull one of its corners to make it larger or smaller. The finished video has it in the same place and size. Reset photo puts it back where the app had it.
+- With the keys: Tab to the photo, then the arrows move it (with Shift, farther), plus and minus change its size and 0 resets it.
+- A photo keeps its place on another word, with other cuts, and when you stop a video, make it again or undo its removal.
+- After a video is ready, click a photo beside it to go there and move it. Make again uses the change.
+- Clicking a placed photo in the list shows it on the video. The play button moves aside for a photo.
+- Photos you do not drag are laid out as before: two test exports match 0.3.1 byte for byte.
+
 ## 0.3.1, 22 December 2026
 
 - Words you corrected and photos you placed stay when you stop a video or make it again, also with other cuts. Closing the app in the middle of that asks first.

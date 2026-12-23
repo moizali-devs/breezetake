@@ -70,6 +70,8 @@ const toCut = (source) => {
 };
 
 function modeOf(card) {
+  // While its photo is held or chosen, a finished video is shown as it would be, or the photo would be there twice.
+  if (card.status === 'done' && grip.on === card.id) return 'cut';
   // A finished video that would be different now is shown as it will be.
   if (card.status === 'done') return document.querySelector('[name=versus]:checked').value === 'before' ? 'before' : card.changed ? 'cut' : 'after';
   return card.kept.length ? 'cut' : 'whole';
@@ -88,6 +90,7 @@ async function showFilm(card) {
   Object.assign(film, { id: card.id, mode, made: card.made, kept: card.kept });
   film.long = inCut(mode) ? card.cut_us : card.clip.duration_us;
   if (!same) {
+    letGo(true);
     film.at = Math.min(card.clip.duration_us / 4, 2e6);
     film.fresh = true;
     film.plan = null;
@@ -138,6 +141,7 @@ function stopAtEnd() {
   pause();
   film.fresh = true;
   seek(0);
+  letGo();
 }
 async function play() {
   if (phone.classList.contains('dead') || !video.readyState) return;
@@ -172,8 +176,9 @@ function follow() {
 let sleeps;
 phone.onpointermove = () => { phone.classList.add('awake'); clearTimeout(sleeps); sleeps = setTimeout(() => phone.classList.remove('awake'), 1200); };
 phone.onpointerleave = () => phone.classList.remove('awake');
-$('play').onclick = () => (film.playing ? pause() : play());
-phone.onclick = (event) => { if (event.target.closest('#play')) return; if (film.playing) pause(); else play(); };
+const playOrPause = () => { if (film.playing) { pause(); letGo(); } else play(); };
+$('play').onclick = playOrPause;
+phone.onclick = (event) => { if (!event.target.closest('#play, #grab, #back')) playOrPause(); };
 for (const input of document.querySelectorAll('[name=versus]')) input.onchange = () => { const card = current(); if (card) { showFilm(card); showStrip(card); } };
 
 // Words, photo and position for the present moment.
@@ -205,14 +210,18 @@ function draw() {
     if (said) line = { ...plan.caption, text: said.text };
   }
   letters($('caption-words'), line, plan?.look);
-  const photo = over ? plan.photos.find((one) => at >= one.start_us && at < one.end_us) : null;
+  const now = plan && film.mode !== 'before' ? plan.photos.find((one) => at >= one.start_us && at < one.end_us) : null;
+  const moved = now && grip.moved?.id === now.id ? grip.moved.spot : null;
+  const here = moved ? { ...now, ...moved, height: now.height * moved.width / now.width, own: true } : now;
+  const photo = over ? here : null;
   const pop = $('pop');
   if (photo) {
     if (pop.photo !== photo.id) { pop.photo = photo.id; photoFile(film.id, photo.id, pop); }
-    Object.assign(pop.style, { top: `${photo.y * 100}%`, width: `${photo.width * 100}%`, height: `${photo.height * 100}%` });
+    Object.assign(pop.style, { left: `${photo.x * 100}%`, top: `${photo.y * 100}%`, width: `${photo.width * 100}%`, height: `${photo.height * 100}%` });
     pop.style.setProperty('--round', Math.min(photo.width * phone.clientWidth, photo.height * phone.clientHeight) / film.unit * 0.025);
   }
   pop.classList.toggle('on', !!photo);
+  showGrip(here);
   const share = film.mode === 'before' || film.mode === 'whole' ? at / film.long : at / film.long * strip.closedShare;
   $('head').style.transform = `translateX(${Math.min(1, share) * strip.wide}px)`;
   $('now').textContent = time(at);
@@ -227,10 +236,188 @@ let planAsked = 0;
 async function plan() {
   const id = chosen;
   const turn = ++planAsked;
+  // A photo that was just moved stays where it was let go until the answer that knows about it is there.
+  const known = grip.moved?.saved ? grip.moved : null;
   const found = id === null ? null : await invoke('preview', { id });
   if (turn !== planAsked || film.id !== id) return;
   film.plan = found;
+  if (known && grip.moved === known) grip.moved = null;
   draw();
+}
+
+// ---- The photo on the video: dragged, pulled at its corners, or moved with the keys -----------------------------
+// `on` is the video whose photo is held or chosen, `now` the photo that can be held at this moment, `moved` where one
+// was put that the plan does not know yet, and `drag` what is happening under the pointer. Places are shares of the
+// picture, as in the pipeline, which has the last word on them.
+const grip = { on: null, now: null, moved: null, drag: null };
+const grab = $('grab');
+const within = (n, least, most) => (least < most ? Math.max(least, Math.min(most, n)) : (least + most) / 2);
+const spotOf = ({ x, y, width }) => ({ x, y, width });
+
+function showGrip(photo) {
+  const card = current();
+  const can = photo && card?.id === film.id && !locked(card) ? photo : null;
+  grip.now = can;
+  if (!can && document.activeElement === grab) grab.blur();
+  grab.hidden = !can;
+  const back = $('back');
+  if (!can) { back.hidden = true; $('play').style.top = ''; return; }
+  const [wide, high] = [phone.clientWidth, phone.clientHeight];
+  const box = { left: (can.x - can.width / 2) * wide, top: (can.y - can.height / 2) * high, width: can.width * wide, height: can.height * high };
+  Object.assign(grab.style, { left: `${(can.x - can.width / 2) * 100}%`, top: `${(can.y - can.height / 2) * 100}%`, width: `${can.width * 100}%`, height: `${can.height * 100}%` });
+  grab.style.setProperty('--side', `${Math.min(box.width, box.height)}px`);
+  if (grab.of !== can.id) {
+    grab.of = can.id;
+    const name = card.photos.find((one) => one.id === can.id)?.name ?? 'Photo';
+    grab.setAttribute('aria-label', `${name}. Arrow keys move it, plus and minus change its size, 0 puts it back.`);
+  }
+  // The buttons go where the photo is not.
+  const free = (at, half) => at + half < box.top || at - half > box.top + box.height || Math.abs(box.left + box.width / 2 - wide / 2) > box.width / 2 + half;
+  $('play').style.top = `${[0.5, 0.88, 0.12].map((at) => at * high).find((at) => free(at, 38)) ?? 0.88 * high}px`;
+  back.hidden = !can.own || film.mode === 'after' && grip.on !== card.id;
+  if (back.hidden) return;
+  const under = box.top + box.height + 22;
+  const above = box.top - 22;
+  back.style.top = `${under < high - 14 ? under : above > 14 ? above : box.top + box.height - 24}px`;
+  back.style.left = `${within(box.left + box.width / 2, back.offsetWidth / 2 + 6, wide - back.offsetWidth / 2 - 6)}px`;
+}
+// Chooses the photo. A finished video then shows how it would be.
+function hold() {
+  const card = current();
+  if (!card || grip.on === card.id) return;
+  grip.on = card.id;
+  showFilm(card);
+}
+// Nothing is held or chosen any more, unless the photo or its button still has the focus.
+function letGo(atOnce = false) {
+  if (atOnce) { dropGrip(); grip.moved = null; }
+  const busy = grip.drag || film.playing || [grab, $('back')].includes(document.activeElement);
+  if (grip.on === null || (busy && !atOnce)) return;
+  grip.on = null;
+  const card = current();
+  if (!atOnce && card?.clip) showFilm(card);
+}
+// Puts it there on the screen, and with `save` for good. `spot` null gives the place back to the app, which has to say
+// where that is before it shows.
+function put(photo, spot, save) {
+  const moved = { id: photo.id, spot, saved: false };
+  if (spot) grip.moved = moved;
+  film.fresh = false;
+  draw();
+  if (!save) return null;
+  return invoke('move_photo', { id: film.id, photo: photo.id, spot }).then(async () => {
+    moved.saved = true;
+    if (!spot && !grip.drag) grip.moved = null;
+    await plan();
+    refresh();
+  });
+}
+function kept(photo, spot) {
+  const width = within(spot.width, photo.least, photo.most);
+  const height = width * photo.height / photo.width;
+  return { x: within(spot.x, width / 2, 1 - width / 2), y: within(spot.y, height / 2, 1 - height / 2), width };
+}
+
+grab.onpointerdown = (event) => {
+  event.stopPropagation();
+  if (event.button !== 0 || !grip.now || grip.drag) return;
+  event.preventDefault();
+  pause();
+  const photo = grip.now;
+  const corner = event.target.className;
+  grip.drag = { photo, corner, from: [event.clientX, event.clientY], pointer: event.pointerId, before: grip.moved, going: false };
+  grab.setPointerCapture(event.pointerId);
+  grab.focus({ preventScroll: true });
+  hold();
+};
+grab.onpointermove = (event) => {
+  const { drag } = grip;
+  if (!drag || event.pointerId !== drag.pointer) return;
+  const { photo, corner } = drag;
+  const [x, y] = [event.clientX - drag.from[0], event.clientY - drag.from[1]];
+  // A click with an unsteady hand moves nothing.
+  if (!drag.going && Math.hypot(x, y) < 3) return;
+  drag.going = true;
+  phone.classList.add('held');
+  const [wide, high] = [phone.clientWidth, phone.clientHeight];
+  let spot;
+  if (corner) {
+    // The corner across stays where it is.
+    const [right, down] = [corner.includes('e') ? 1 : -1, corner.includes('s') ? 1 : -1];
+    const [w, h] = [photo.width * wide, photo.height * high];
+    const pull = (x * right * w + y * down * h) / (w * w + h * h);
+    const [left, top] = [photo.x - right * photo.width / 2, photo.y - down * photo.height / 2];
+    const room = Math.min((right > 0 ? 1 - left : left) / photo.width, (down > 0 ? 1 - top : top) / photo.height);
+    const grown = within(1 + pull, photo.least / photo.width, Math.max(photo.least / photo.width, Math.min(photo.most / photo.width, room)));
+    spot = kept(photo, { x: left + right * photo.width * grown / 2, y: top + down * photo.height * grown / 2, width: photo.width * grown });
+  } else {
+    spot = kept(photo, { x: photo.x + x / wide, y: photo.y + y / high, width: photo.width });
+    // The middle holds it a little.
+    const near = [Math.abs(spot.x - 0.5) * wide < 6, Math.abs(spot.y - 0.5) * high < 6];
+    if (near[0]) spot.x = 0.5;
+    if (near[1]) spot.y = 0.5;
+    $('mid-x').classList.toggle('on', near[0]);
+    $('mid-y').classList.toggle('on', near[1]);
+  }
+  drag.spot = spot;
+  put(photo, spot, false);
+};
+function dropGrip() {
+  const { drag } = grip;
+  grip.drag = null;
+  phone.classList.remove('held');
+  for (const line of document.querySelectorAll('.mid')) line.classList.remove('on');
+  if (drag && grab.hasPointerCapture(drag.pointer)) grab.releasePointerCapture(drag.pointer);
+  return drag;
+}
+grab.onpointerup = (event) => {
+  if (event.pointerId !== grip.drag?.pointer) return;
+  const drag = dropGrip();
+  if (drag.going) put(drag.photo, drag.spot, true);
+};
+// The system took the pointer, or Esc was pressed: back to where it was.
+function undoDrag() {
+  const drag = dropGrip();
+  if (!drag) return;
+  grip.moved = drag.before;
+  draw();
+}
+grab.onpointercancel = grab.onlostpointercapture = undoDrag;
+grab.onclick = (event) => event.stopPropagation();
+grab.onfocus = hold;
+grab.onblur = $('back').onblur = () => setTimeout(letGo);
+grab.onkeydown = (event) => {
+  const photo = grip.now;
+  if (!photo || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === 'Escape') { if (grip.drag) undoDrag(); else grab.blur(); return; }
+  if (grip.drag) return;
+  const step = (event.shiftKey ? 50 : 10) * film.unit;
+  const [right, down] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
+  const grows = { '+': 1.05, '=': 1.05, '-': 1 / 1.05, _: 1 / 1.05 }[event.key];
+  if (event.key === '0') { event.preventDefault(); reset(); return; }
+  if (right === undefined && !grows) return;
+  event.preventDefault();
+  pause();
+  const spot = grows ? { ...spotOf(photo), width: photo.width * grows }
+    : { ...spotOf(photo), x: photo.x + right * step / phone.clientWidth, y: photo.y + down * step / phone.clientHeight };
+  put(photo, kept(photo, spot), true);
+};
+function reset() {
+  if (!grip.now?.own) return;
+  pause();
+  grab.focus({ preventScroll: true });
+  put(grip.now, null, true);
+}
+// Pressing it does not let go of the photo.
+$('back').onpointerdown = $('back').onmousedown = (event) => event.preventDefault();
+$('back').onclick = reset;
+// Goes to where a photo is on the video.
+function showPhoto(id) {
+  const shown = film.plan?.photos.find((one) => one.id === id);
+  if (!shown || film.mode === 'before') return;
+  pause();
+  film.fresh = false;
+  seek(shown.start_us + 1000);
 }
 
 // The video is as large as fits. When the room for it changes, it glides there.
@@ -530,12 +717,14 @@ function addPhotosButton(id, first) {
 }
 function showPhotos(card) {
   const fresh = card.status === 'done' && card.changed && card.photos.some((photo) => photo.word === null);
-  const key = JSON.stringify([card.id, card.photos.map((photo) => [photo.id, photo.status]), card.status, fresh]);
+  const there = card.status === 'done' && card.photos.some((photo) => photo.word !== null);
+  const key = JSON.stringify([card.id, card.photos.map((photo) => [photo.id, photo.status]), card.status, fresh, there]);
   if (key === showPhotos.key) return;
   showPhotos.key = key;
   const bad = card.photos.find((photo) => photo.status === 'unusable');
   const hint = bad ? `${bad.name}: ${bad.error}`
     : fresh ? 'Press Make again, then click the word where it appears.'
+    : there ? 'Click a photo to go to it. On the video you can drag it, or pull its corners.'
     : card.photos.length && card.status !== 'done' ? 'After the cut, you click the word where each one appears.' : '';
   // Tiles that stay are not made again, so only new ones pop in.
   const kept = new Map([...$('photos').querySelectorAll('.photo')].map((tile) => [tile.dataset.key, tile]));
@@ -545,6 +734,7 @@ function showPhotos(card) {
     const tile = photoTile(card.id, photo);
     tile.dataset.key = name;
     tile.append(takeAway(card.id, photo));
+    tile.onclick = (event) => { if (event.target.closest('.off')) return; showPhoto(photo.id); if (grip.now?.id === photo.id) grab.focus({ preventScroll: true }); };
     return tile;
   }), addPhotosButton(card.id, !card.photos.length));
   $('photo-hint').textContent = hint;
@@ -706,7 +896,7 @@ function show(next) {
     if (moved || fit.of !== card.id) { fit(moved && fit.of === card.id); fit.of = card.id; }
     showFilm(card);
     showStrip(card);
-    const key = JSON.stringify([card.id, card.status, card.studied, card.kept.length, card.photos.map((photo) => [photo.id, photo.word, photo.seconds, photo.size]), card.fixes, card.title, settings]);
+    const key = JSON.stringify([card.id, card.status, card.studied, card.kept.length, card.photos.map((photo) => [photo.id, photo.word, photo.seconds, photo.size, photo.spot]), card.fixes, card.title, settings]);
     if (key !== show.planned) { show.planned = key; plan().then(() => { if (current()) pins(current()); }); }
   }
   if (card.status === 'failed' && card.bad_folder && was && was !== 'failed') folderBad(card.error);
@@ -819,8 +1009,8 @@ function showTray(card) {
   checker.trayShown = key;
   $('text').classList.toggle('placing', checker.held !== null);
   $('help').textContent = checker.held !== null ? 'Click the word where this photo should appear.'
-    : 'Click a word to fix it, or empty it to hide it. Dotted words are the ones I was less sure about. The sound never changes.';
-  const hold = (photo) => { checker.held = checker.held === photo.id ? null : photo.id; showTray(card); };
+    : (card.photos.some((photo) => photo.word !== null) ? 'On the video, drag a photo to move it and pull its corners to resize it. ' : '') + 'Click a word to fix it, or empty it to hide it. Dotted words are the ones I was less sure about. The sound never changes.';
+  const pickUp = (photo) => { checker.held = checker.held === photo.id ? null : photo.id; showTray(card); if (photo.word !== null) showPhoto(photo.id); };
   const add = make('button', { className: 'tray-add', onclick: () => invoke('pick_photos', { id: card.id }) }, icon('plus'), 'Add photos');
   $('tray').replaceChildren(...card.photos.map((photo) => {
     if (photo.status === 'unusable') {
@@ -829,7 +1019,7 @@ function showTray(card) {
     const held = photo.id === checker.held;
     const where = photo.word === null ? (held ? 'Now click its word' : 'No word yet')
       : held ? 'Click its new word' : `On \u201c${checker.fixes[photo.word] || checker.words[photo.word].text}\u201d`;
-    const pick = make('button', { className: 'pick', onclick: () => hold(photo) }, photoTile(card.id, photo), make('b', { textContent: where }));
+    const pick = make('button', { className: 'pick', onclick: () => pickUp(photo) }, photoTile(card.id, photo), make('b', { textContent: where }));
     pick.setAttribute('aria-pressed', held);
     pick.setAttribute('aria-label', `${photo.name}. ${where}`);
     const stay = make('select', { onchange: (event) => invoke('place_photo', { id: card.id, photo: photo.id, word: photo.word, seconds: Number(event.target.value) }) },
@@ -839,8 +1029,8 @@ function showTray(card) {
   }), add);
   document.querySelectorAll('#text .pin').forEach((pin) => pin.remove());
   for (const photo of card.photos.filter((photo) => photo.word !== null && photo.status !== 'unusable')) {
-    const pin = make('button', { className: 'pin', title: 'Click to move this photo', onclick: () => hold(photo) }, photoTile(card.id, photo));
-    pin.setAttribute('aria-label', `${photo.name}, click to move`);
+    const pin = make('button', { className: 'pin', title: 'Click to move this photo to another word', onclick: () => pickUp(photo) }, photoTile(card.id, photo));
+    pin.setAttribute('aria-label', `${photo.name}, click to move it to another word`);
     checker.spots[photo.word].querySelector(':scope > :last-child').before(pin);
   }
 }
@@ -852,8 +1042,7 @@ async function placeHeld(word) {
   await refresh();
   await plan();
   // The video shows the photo where it was just put.
-  const shown = film.plan?.photos.find((one) => one.id === photo.id);
-  if (shown) { pause(); film.fresh = false; seek(shown.start_us + 1000); }
+  showPhoto(photo.id);
 }
 function wordButton(i) {
   const { text, sure } = checker.words[i];

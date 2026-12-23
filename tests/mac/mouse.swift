@@ -2,8 +2,12 @@
 // small window of its own starts; `click` presses the mouse there; `key` brings the app forward and presses the key
 // with the code x. x and y are points from the window's top left
 // corner, or from its bottom right one when negative.
+// `pull` presses at one place and lets go at another. `look` says which colour a video has at a time and a place, given
+// as shares of its picture.
 // swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0 [cmd]
+//   | pull <app name> <x> <y> <to x> <to y> | look <video> <x share> <y share> <seconds>
 import AppKit
+import AVFoundation
 
 let given = CommandLine.arguments
 let file = URL(fileURLWithPath: given.count > 5 ? given[5] : "/")
@@ -25,6 +29,20 @@ final class Source: NSView, NSDraggingSource {
     }
 }
 
+if given[1] == "look" {
+    let frames = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: owner)))
+    frames.requestedTimeToleranceBefore = .zero
+    frames.requestedTimeToleranceAfter = .zero
+    let image = try! frames.copyCGImage(at: CMTime(seconds: Double(given[5])!, preferredTimescale: 600), actualTime: nil)
+    let place = CGRect(x: Double(given[3])! * Double(image.width) - 4, y: Double(given[4])! * Double(image.height) - 4, width: 8, height: 8)
+    var colour = [UInt8](repeating: 0, count: 4)
+    let one = CGContext(data: &colour, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    one.interpolationQuality = .medium
+    one.draw(image.cropping(to: place)!, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    print(colour[0], colour[1], colour[2])
+    exit(0)
+}
+
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as! [[String: Any]]
 let sizes = windows.filter { $0[kCGWindowOwnerName as String] as? String == owner }
     .compactMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
@@ -32,7 +50,10 @@ guard let target = sizes.max(by: { $0.width * $0.height < $1.width * $1.height }
 print("target \(target), may post events: \(CGPreflightPostEventAccess())")
 
 let (x, y) = (CGFloat(Double(given[3])!), CGFloat(Double(given[4])!))
-let to = CGPoint(x: x < 0 ? target.maxX + x : target.minX + x, y: y < 0 ? target.maxY + y : target.minY + y)
+func corner(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+    CGPoint(x: x < 0 ? target.maxX + x : target.minX + x, y: y < 0 ? target.maxY + y : target.minY + y)
+}
+let to = corner(x, y)
 
 func post(_ type: CGEventType, _ at: CGPoint) {
     CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -43,6 +64,20 @@ if given[1] == "click" {
     post(.leftMouseDown, button); usleep(100_000)
     post(.leftMouseUp, button); usleep(300_000)
     print("clicked \(button)")
+    exit(0)
+}
+
+if given[1] == "pull" {
+    let end = corner(CGFloat(Double(given[5])!), CGFloat(Double(given[6])!))
+    post(.mouseMoved, to); usleep(300_000)
+    post(.leftMouseDown, to); usleep(200_000)
+    for step in 1...30 {
+        let t = CGFloat(step) / 30
+        post(.leftMouseDragged, CGPoint(x: to.x + (end.x - to.x) * t, y: to.y + (end.y - to.y) * t)); usleep(20_000)
+    }
+    usleep(300_000)
+    post(.leftMouseUp, end); usleep(300_000)
+    print("pulled \(to) to \(end)")
     exit(0)
 }
 

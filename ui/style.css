@@ -24,6 +24,7 @@
   --knob: 0 0 0 .5px #0000000f, 0 1px 3px #0000002e;
   --float: 0 0 0 .5px #0000001a, 0 8px 30px #0000002e;
   /* A spring that settles without wobbling, and one with a little life in it. */
+  --hold-line: #4fd0c6;
   --spring: .5s linear(0, .009, .035 2.1%, .141 4.4%, .4 9.4%, .651 14.7%, .795 19.4%, .899 25.3%, .953 31.2%, .982 38.4%, .996 48.5%, 1);
   --bounce: .62s linear(0, .012, .048 2.2%, .19 4.8%, .53 10%, .82 15.6%, .97 21%, 1.03 26.5%, 1.045 32%, 1.028 41%, 1.006 53%, .999 68%, 1);
   font: 400 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -129,6 +130,25 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 #phone #pop.on { opacity: 1; }
 
 /* Titles and captions, drawn as the finished video draws them. --u is one unit of a picture 1080 wide. */
+/* The photo on the video can be dragged, and pulled larger or smaller at its corners. */
+#grab { position: absolute; cursor: grab; touch-action: none; outline: none; border-radius: 3px; box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px #0007; opacity: 0; transition: opacity .15s; --hold: clamp(9px, var(--side, 60px) / 3, 24px); }
+.checking #grab, #phone:hover #grab, #grab:focus, .held #grab { opacity: 1; }
+.playing #grab { opacity: 0; }
+#grab:focus, .held #grab { box-shadow: 0 0 0 2px var(--hold-line), 0 0 0 3.5px #0009; }
+.held #grab { cursor: grabbing; }
+#grab i { position: absolute; width: var(--hold); height: var(--hold); display: grid; place-content: center; touch-action: none; }
+#grab i::after { content: ""; width: 11px; height: 11px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px #0006, 0 1px 3px #0006; }
+#grab .nw { left: -7px; top: -7px; cursor: nwse-resize; }
+#grab .ne { right: -7px; top: -7px; cursor: nesw-resize; }
+#grab .sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+#grab .se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+#back { position: absolute; transform: translate(-50%, -50%); height: 24px; padding: 0 11px; border-radius: 12px; background: #1f2526e6; color: #fff; font-size: 12px; font-weight: 500; white-space: nowrap; box-shadow: 0 0 0 .5px #ffffff40; }
+.playing #back, .held #back { display: none; }
+.mid { position: absolute; background: var(--hold-line); opacity: 0; pointer-events: none; }
+#mid-x { left: 50%; top: 0; bottom: 0; width: 1px; }
+#mid-y { top: 50%; left: 0; right: 0; height: 1px; }
+.mid.on { opacity: 1; }
+
 .words { unicode-bidi: plaintext; position: absolute; left: 50%; transform: translate(-50%, -50%); white-space: pre; text-align: center; pointer-events: none; color: #fff;
   font: var(--weight) calc(var(--size) * var(--u))/1.2 "TikTok Sans"; font-kerning: normal; letter-spacing: 0;
   paint-order: stroke fill; -webkit-text-stroke: calc(var(--outline) * 2 * var(--u)) #000; stroke-linejoin: round;
@@ -139,14 +159,14 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 #title-words, #caption-words { transition: opacity .16s; }
 
 #play { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px; border-radius: 50%; display: grid; place-content: center; color: #fff;
-  background: #1a1f2080; -webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6); box-shadow: inset 0 0 0 .5px #ffffff40; transition: opacity .2s, transform var(--spring); }
+  background: #1a1f2080; -webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6); box-shadow: inset 0 0 0 .5px #ffffff40; transition: opacity .2s, transform var(--spring), top .2s; }
 #play svg { grid-area: 1 / 1; width: 26px; height: 26px; transition: opacity .15s, transform var(--spring); }
 #play .b, .playing #play .a { opacity: 0; transform: scale(.5); }
 .playing #play .b { opacity: 1; transform: none; }
 .playing #play { opacity: 0; }
 .playing.awake #play, #play:focus-visible { opacity: 1; }
 #play:active { transform: scale(.92); }
-.dead #play, .busy #play, .placing #play { display: none; }
+.dead #play, .busy #play, .placing #play, .held #play { display: none; }
 #tick { position: absolute; inset: 0; display: grid; place-content: center; background: #0006; opacity: 0; pointer-events: none; }
 #tick svg { width: 96px; height: 96px; stroke: #fff; stroke-width: 3; }
 #tick circle { stroke-dasharray: 151; stroke-dashoffset: 151; }

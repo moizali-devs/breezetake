@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::engine::{CANCELLED, Engine, EngineConfig};
-use crate::look::{self, Canvas, Face};
+use crate::look::{self, Canvas, Face, PhotoPlace, Spot};
 use crate::photos::{self, Placed};
 use crate::settings::{Cuts, Settings};
 use crate::{Result, Word, captions, files, models, number};
@@ -222,10 +222,10 @@ fn add_photos(engine: &mut Engine, run: &str, prepared: &Prepared, photos: &[Pla
             "FILE_GONE" => "PHOTO_GONE".into(),
             _ => not_a_photo(e),
         })?;
-        let (y, scale) = place((number(&asset, "width"), number(&asset, "height")));
+        let at = place(photo.spot, (number(&asset, "width"), number(&asset, "height")));
         let long = shown.end_us - shown.start_us;
         edits.push(json!({"type": "addSticker", "assetId": asset["id"], "startUs": shown.start_us, "durationUs": long,
-            "transform": {"x": 0, "y": y - 0.5, "scale": scale, "rotation": 0, "opacity": 1}}));
+            "transform": {"x": at.x - 0.5, "y": at.y - 0.5, "scale": at.scale, "rotation": 0, "opacity": 1}}));
         added.push(asset["id"].clone());
     }
     engine.call("apply_edits", json!({"run_id": run, "request_id": "photos", "edits": edits}))?;
@@ -249,8 +249,8 @@ fn add_photos(engine: &mut Engine, run: &str, prepared: &Prepared, photos: &[Pla
     engine.call("apply_edits", json!({"run_id": run, "request_id": "photo-look", "edits": edits})).map(|_| ())
 }
 
-/// The height and scale for a photo of so many pixels.
-type Place<'a> = &'a dyn Fn((i64, i64)) -> (f64, f64);
+/// The place for a photo that was dragged there or not, of so many pixels.
+type Place<'a> = &'a dyn Fn(Option<Spot>, (i64, i64)) -> PhotoPlace;
 
 /// How quiet parts are cut: the pause that stays, and the silence kept before and after a word next to a cut.
 fn cutting(cuts: Cuts) -> (i64, i64, i64) {
@@ -459,9 +459,8 @@ pub fn finish(
         engine.call("apply_edits", json!({"run_id": run, "request_id": "title", "edits": edits}))?;
     }
     if !photos.is_empty() {
-        add_photos(&mut engine, &run, prepared, photos, &|size| {
-            let place = look::photo(size, title_look.as_ref(), caption_y, settings.look, canvas);
-            (place.y, place.scale)
+        add_photos(&mut engine, &run, prepared, photos, &|spot, size| {
+            look::photo_or(spot, size, title_look.as_ref(), caption_y, settings.look, canvas)
         })?;
     }
     end(&mut engine, &run)?;

@@ -1,4 +1,5 @@
 //! How titles and captions look and where they sit. Sizes are for a picture 1080 pixels on its short side.
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::settings::Look;
@@ -235,9 +236,11 @@ fn caption_half(look: Look, canvas: Canvas) -> f64 {
     (own.lines as f64 * own.size * 1.2 / 2.0 + 14.0) / canvas.units_high()
 }
 
-/// Where a photo goes: its middle as a share of the picture's height, and its scale, where 1 fits it in the picture.
+/// Where a photo goes: its middle as shares of the picture's width and height, and its scale, where 1 fits it in the
+/// picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhotoPlace {
+    pub x: f64,
     pub y: f64,
     pub scale: f64,
 }
@@ -258,7 +261,70 @@ pub fn photo(size: (i64, i64), title: Option<&Title>, caption_y: f64, look: Look
     let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
     let doubled = 2.0_f64.max(360.0 / w.max(h));
     let units = (widest / w).min((bottom - top) * high / h).min(doubled);
-    PhotoPlace { y: (top + bottom) / 2.0, scale: units / (wide / w).min(high / h) }
+    PhotoPlace { x: 0.5, y: (top + bottom) / 2.0, scale: units / (wide / w).min(high / h) }
+}
+
+/// Where the person dragged a photo: its middle and its width as shares of the picture. Its height follows from its
+/// shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+}
+
+/// The least and the most width a photo of `size` pixels can be dragged to, as shares of the picture's width. The most
+/// is all of it in the picture. At the least its long side is a fifth of the picture's short side, and its thin side
+/// is still there to be seen.
+pub fn widths(size: (i64, i64), canvas: Canvas) -> (f64, f64) {
+    let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
+    let (wide, high) = (canvas.width as f64, canvas.height as f64);
+    let most = (wide / w).min(high / h);
+    let short = wide.min(high);
+    let least = (short * 0.2 / w.max(h)).max(short * 0.025 / w.min(h)).min(most);
+    (least * w / wide, most * w / wide)
+}
+
+impl Spot {
+    /// The nearest spot that has all of the photo in the picture and is not too small, or none for numbers that make
+    /// no sense. What it may cover is up to the person.
+    pub fn inside(self, size: (i64, i64), canvas: Canvas) -> Option<Self> {
+        if ![self.x, self.y, self.width].iter().all(|n| n.is_finite()) {
+            return None;
+        }
+        // Steps fine enough for any picture, so that a move and the same move back end where they began.
+        let near = |share: f64, least: f64, most: f64| {
+            let (least, most) = ((least * 1e5).ceil(), (most * 1e5).floor());
+            if least < most { (share * 1e5).round().clamp(least, most) / 1e5 } else { (least + most) / 2e5 }
+        };
+        let (least, most) = widths(size, canvas);
+        let width = near(self.width, least, most);
+        let half = height(width, size, canvas) / 2.0;
+        let middle = |at: f64, half: f64| near(at, half, 1.0 - half);
+        Some(Self { x: middle(self.x, width / 2.0), y: middle(self.y, half), width })
+    }
+
+    fn place(self, size: (i64, i64), canvas: Canvas) -> PhotoPlace {
+        PhotoPlace { x: self.x, y: self.y, scale: self.width / widths(size, canvas).1 }
+    }
+}
+
+/// How high a photo of that width is, both as shares of the picture.
+fn height(width: f64, size: (i64, i64), canvas: Canvas) -> f64 {
+    width * canvas.width as f64 / canvas.height as f64 * size.1.max(1) as f64 / size.0.max(1) as f64
+}
+
+/// Where a photo goes: where the person put it, or else where [`photo`] does.
+pub fn photo_or(
+    spot: Option<Spot>,
+    size: (i64, i64),
+    title: Option<&Title>,
+    caption_y: f64,
+    look: Look,
+    canvas: Canvas,
+) -> PhotoPlace {
+    let own = spot.and_then(|spot| spot.inside(size, canvas));
+    own.map_or_else(|| photo(size, title, caption_y, look, canvas), |spot| spot.place(size, canvas))
 }
 
 #[cfg(test)]
@@ -315,6 +381,80 @@ mod tests {
         // An icon is not blown up.
         let icon = photo((200, 200), None, 0.74, Look::Classic, PHONE);
         assert!((icon.scale * 1080.0 - 400.0).abs() < 0.1, "{icon:?}");
+    }
+
+    const SHAPES: [(i64, i64); 7] =
+        [(4032, 3024), (3024, 4032), (1000, 1000), (1170, 2532), (9000, 500), (500, 9000), (40, 40)];
+    const CANVASES: [Canvas; 4] = [
+        PHONE,
+        Canvas { width: 2160, height: 3840 },
+        Canvas { width: 3840, height: 2160 },
+        Canvas { width: 1080, height: 1080 },
+    ];
+
+    #[test]
+    fn a_dragged_photo_stays_whole_in_the_picture_and_in_its_shape() {
+        for canvas in CANVASES {
+            for size in SHAPES {
+                let (least, most) = widths(size, canvas);
+                assert!(least > 0.0 && least <= most && most <= 1.0 + 1e-9, "{size:?} {canvas:?}: {least} {most}");
+                for (x, y) in [(0.5, 0.5), (-3.0, 9.0), (0.0, 0.0), (1.0, 1.0), (0.3, 0.8)] {
+                    for width in [-1.0, 0.0, 0.1, 0.4, 1.0, 50.0] {
+                        let spot = Spot { x, y, width }.inside(size, canvas).unwrap();
+                        let said = format!("{size:?} on {canvas:?}: {spot:?}");
+                        let high = height(spot.width, size, canvas);
+                        for (middle, long) in [(spot.x, spot.width), (spot.y, high)] {
+                            assert!(middle - long / 2.0 > -1e-9 && middle + long / 2.0 < 1.0 + 1e-9, "{said}");
+                        }
+                        let (w, h) = (spot.width * canvas.width as f64, high * canvas.height as f64);
+                        assert!((w / h / (size.0 as f64 / size.1 as f64) - 1.0).abs() < 1e-9, "{said}");
+                        let short = canvas.width.min(canvas.height) as f64;
+                        assert!(w.max(h) > short * 0.2 - 0.1 && w.min(h) > short * 0.025 - 0.1, "{said}");
+                        // Asking again changes nothing.
+                        assert_eq!(spot.inside(size, canvas), Some(spot));
+                        // The engine's scale gives that width back.
+                        let place = photo_or(Some(spot), size, None, 0.74, Look::Classic, canvas);
+                        let fit = (canvas.width as f64 / size.0 as f64).min(canvas.height as f64 / size.1 as f64);
+                        assert!((place.scale * fit * size.0 as f64 - w).abs() < 1e-6, "{said}");
+                        assert_eq!((place.x, place.y), (spot.x, spot.y));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_photo_nobody_dragged_is_laid_out_as_ever() {
+        for canvas in CANVASES {
+            for size in SHAPES {
+                for text in ["", "How to start your brand on TikTok Shop", &"long words ".repeat(12)] {
+                    let title = title(text, Look::Classic, canvas, None);
+                    let caption = caption_y(&[], Look::Classic, canvas);
+                    let auto = photo(size, title.as_ref(), caption, Look::Classic, canvas);
+                    assert_eq!(photo_or(None, size, title.as_ref(), caption, Look::Classic, canvas), auto);
+                    assert_eq!(auto.x, 0.5);
+                    // Taking hold of it there does not make it jump.
+                    let width = auto.scale * widths(size, canvas).1;
+                    let held = Spot { x: auto.x, y: auto.y, width }.inside(size, canvas).unwrap();
+                    let moved = (held.x - auto.x).abs() + (held.y - auto.y).abs() + (held.width - width).abs();
+                    assert!(moved < 3e-5, "{size:?} on {canvas:?}, {text:?}: {auto:?} {held:?}");
+                    // Numbers that make no sense are no place.
+                    let broken = Some(Spot { x: f64::NAN, y: 0.5, width: 0.5 });
+                    assert_eq!(photo_or(broken, size, title.as_ref(), caption, Look::Classic, canvas), auto);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_and_a_step_back_end_where_they_began() {
+        let size = (3000, 4000);
+        let start = Spot { x: 0.4, y: 0.43217, width: 0.333 }.inside(size, PHONE).unwrap();
+        let mut spot = start;
+        for step in [0.01, 0.01, 0.05, -0.05, -0.01, -0.01] {
+            spot = Spot { x: spot.x + step, y: spot.y - step, ..spot }.inside(size, PHONE).unwrap();
+        }
+        assert_eq!(spot, start);
     }
 
     #[test]

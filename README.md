@@ -25,7 +25,7 @@ Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, w
 | **Cuts the quiet parts** | *Natural* leaves a short breath, *Tight* leaves almost none. |
 | **Writes the captions** | English speech, in TikTok Sans, centred, low on the picture but above the app's own text and clear of its buttons. Three looks: Classic, Quiet and Box. |
 | **Places the title** | Centred near the top, broken into even lines, and moved up when it would cover a face. It stays on or fades after 5 seconds. |
-| **Pops up photos** | Drop photos on a video, then click the word where each one appears. JPG, PNG with transparency, HEIC and WebP. |
+| **Pops up photos** | Drop photos on a video, then click the word where each one appears. Drag them to another place or pull a corner to resize them, or leave that to the app. JPG, PNG with transparency, HEIC and WebP. |
 | **Keeps the quality** | Same width, height and frame rate, encoded at the engine's highest quality setting. |
 | **Shows it first** | The preview plays your video with the title, captions and photos where they will be, and skips the pauses once they are found. Change something after it is done and you see that too. |
 | **Lets you fix words** | Click a word to correct it or hide it. A list of names gets spelled your way. Corrections stay when you make the video again. |
@@ -43,7 +43,7 @@ It never changes your original videos and photos.
     <td width="50%"><img src="docs/images/done.png" alt="A finished video, with a switch between Before and After"></td>
   </tr>
   <tr>
-    <td align="center">Click the word where a photo appears</td>
+    <td align="center">Click the word where a photo appears, and drag the photo where you want it</td>
     <td align="center">Compare before and after</td>
   </tr>
 </table>
@@ -54,9 +54,9 @@ It never changes your original videos and photos.
 2. Type a title for each, or leave it empty. The preview shows it as you type.
 3. Press **Make my video**. When it is done, **Show in Finder** opens the folder.
 
-**With photos,** drop them on the video before or after step 2. Once the pauses are cut, what you said shows beside the video. Click a word for each photo and see it there, choose how long it stays (3 seconds unless you change it), then press **Finish the video**. A video without photos never stops for this.
+**With photos,** drop them on the video before or after step 2. Once the pauses are cut, what you said shows beside the video. Click a word for each photo and see it there, choose how long it stays (3 seconds unless you change it), drag it on the video if you want it somewhere else, then press **Finish the video**. A video without photos never stops for this.
 
-On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, `⌘⌫` takes a video off the list, with Undo, and the space bar plays.
+On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, `⌘⌫` takes a video off the list, with Undo, and the space bar plays. With a photo on the video chosen, the arrows move it, `+` and `-` resize it and `0` puts it back.
 
 <details>
 <summary><b>The rules for photos</b></summary>
@@ -64,8 +64,9 @@ On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `
 - A photo belongs to a spoken word, not to a time, so it stays right when you correct words or make the video again with other cuts.
 - Only one photo shows at a time. When two are close together, the first leaves as the next one comes. Each gets at least 1.2 seconds. For that, the second of two photos on neighbouring words waits a moment, and one on the very last word comes a little early.
 - A photo is shown whole and in its own shape, in the middle, between the title and the captions. A tall photo gets smaller until it fits there. It may cover the speaker, as a cutaway does.
-- Only a very long title, one that leaves less than a quarter of the picture free, can be partly covered. Captions and buttons never are.
-- A tiny picture is at most doubled in size, so it does not turn blurry.
+- One you drag or resize stays where you put it, also on another word and when you make the video again. It can cover anything, but it stays whole, inside the picture and large enough to see. **Reset photo** gives it back to the app.
+- Where the app puts it, only a very long title, one that leaves less than a quarter of the picture free, can be partly covered. Captions and buttons never are.
+- The app at most doubles the size of a tiny picture, so it does not turn blurry.
 - The app works on its own copy, so moving or deleting the photo afterwards changes nothing.
 
 </details>
@@ -110,21 +111,22 @@ The window decides nothing about video. It starts the engine as a separate proce
 
 ## Tested
 
-What was measured for version 0.3.1, on real phone clips and on made-up ones. Rows marked with an older version were measured then and not again:
+What was measured for version 0.4.0, on real phone clips and on made-up ones. Rows that name an older version were measured then and not again:
 
 | | |
 |---|---|
-| **Length** | Three talking clips of 48, 70 and 82 seconds became 40, 52 and 66 seconds, with no words lost |
-| **Size and rate** | 1080 × 1920 at 30 fps and 2160 × 3840 at 60 fps came out exactly as they went in |
+| **Length** | Three talking clips of 48, 70 and 82 seconds became 40, 52 and 66 seconds, with no words lost (0.3.1) |
+| **Size and rate** | 1080 × 1920 at 30 fps and 2160 × 3840 at 60 fps came out exactly as they went in (0.3.1) |
 | **Sound and picture** | Sound offset 0 ms, picture within one frame, checked at 21 cuts (0.1.0) |
 | **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card (0.2.0) |
-| **Same as before** | Five exports, with all three looks and both cut styles, match 0.2.0 and 0.3.0 byte for byte |
-| **Preview** | Once the pauses are cut, title and captions sit within 4 pixels of the export on a 1080 wide picture: the three clips in all three looks, four moments each |
-| **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC |
-| **Your work stays** | Corrected words and a placed photo were kept through Stop, other cuts, Make again, and Undo of a video removed while it was made |
-| **Stop** | Work ends in under half a second, and no half-made file is left behind |
+| **Same as before** | Two exports with five photos that nobody dragged match 0.3.1 byte for byte. Five without photos, with all three looks and both cut styles, matched 0.2.0 and 0.3.0 (0.3.1) |
+| **Dragged photos** | Tall, wide and see-through photos, dragged and resized with the mouse on an upright and a landscape video: in the export every edge was within 1 pixel of its planned place, and within 3 of what the window showed, on a 1080p picture |
+| **Preview** | Once the pauses are cut, title and captions sit within 4 pixels of the export on a 1080 wide picture: the three clips in all three looks, four moments each (0.3.1) |
+| **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC (0.3.1) |
+| **Your work stays** | Corrected words and a placed, dragged photo were kept through Stop, other cuts, Make again and Undo of a removed video |
+| **Stop** | Work ends in under half a second, and no half-made file is left behind (0.3.1) |
 | **Photos** | Landscape, portrait, very tall, very wide, 108 megapixels, transparent, turned by EXIF and HEIC; on the first word, the last word and two words in a row (0.2.0) |
-| **Bad files** | Damaged videos and photos, silent videos and a crash of the engine each get a plain message, and the rest of the batch goes on |
+| **Bad files** | Damaged videos and photos, silent videos and a crash of the engine each get a plain message, and the rest of the batch goes on (0.3.1) |
 | **On a Mac** | The finished disk image, on a GitHub Mac (macOS 15.8, virtual M2 Pro) without Homebrew: first download and two videos in about two minutes, then videos and an iPhone-style HEIC dragged in, placed and finished with real mouse events, in light and dark. An HEVC original and a finished video play in the window. Quitting in the middle asks, and the keys for Close, Quit and Remove do what they should, also while typing |
 
 Not tested: a physical Mac, and macOS 26 or newer.

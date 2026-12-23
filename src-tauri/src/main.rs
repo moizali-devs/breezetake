@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use breezetake_pipeline::engine::EngineConfig;
+use breezetake_pipeline::look::Spot;
 use breezetake_pipeline::preview::Preview;
 use breezetake_pipeline::queue::{PhotoStatus, Queue, Status, Unfinished, View};
 use breezetake_pipeline::settings::Settings;
@@ -98,6 +99,11 @@ fn remove_photo(app: State<App>, id: u64, photo: u64) {
 #[tauri::command]
 fn place_photo(app: State<App>, id: u64, photo: u64, word: Option<usize>, seconds: u32) {
     app.queue.place_photo(id, photo, word, seconds);
+}
+
+#[tauri::command]
+fn move_photo(app: State<App>, id: u64, photo: u64, spot: Option<Spot>) {
+    app.queue.move_photo(id, photo, spot);
 }
 
 #[tauri::command]
@@ -447,6 +453,7 @@ fn main() {
             add_photos,
             remove_photo,
             place_photo,
+            move_photo,
             pick_photos,
             start,
             cancel,

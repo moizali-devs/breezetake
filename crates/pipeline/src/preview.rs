@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::look::{self, Canvas, Face};
+use crate::look::{self, Canvas, Face, Spot};
 use crate::settings::{Look, Settings};
 use crate::stages::Prepared;
 use crate::{captions, photos};
@@ -33,9 +33,15 @@ pub struct Photo {
     pub id: u64,
     pub start_us: i64,
     pub end_us: i64,
+    pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// The person dragged it there.
+    pub own: bool,
+    /// How narrow and how wide it can be dragged.
+    pub least: f64,
+    pub most: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -51,8 +57,8 @@ pub struct Preview {
     pub photos: Vec<Photo>,
 }
 
-/// A photo with its word: its id, that word, how long it stays and its size in pixels.
-pub type Wanted = (u64, usize, u32, (i64, i64));
+/// A photo with its word: its id, that word, how long it stays, its size in pixels and where it was dragged.
+pub type Wanted = (u64, usize, u32, (i64, i64), Option<Spot>);
 
 pub fn preview(
     canvas: Canvas,
@@ -83,17 +89,22 @@ pub fn preview(
         wanted
             .iter()
             .zip(shown)
-            .map(|(&&(id, _, _, size), shown)| {
-                let place = look::photo(size, laid.as_ref(), caption_y, look, canvas);
+            .map(|(&&(id, _, _, size, spot), shown)| {
+                let place = look::photo_or(spot, size, laid.as_ref(), caption_y, look, canvas);
                 let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
                 let fit = (canvas.width as f64 / w).min(canvas.height as f64 / h) * place.scale;
+                let (least, most) = look::widths(size, canvas);
                 Photo {
                     id,
                     start_us: shown.start_us,
                     end_us: shown.end_us,
+                    x: place.x,
                     y: place.y,
                     width: w * fit / canvas.width as f64,
                     height: h * fit / canvas.height as f64,
+                    own: spot.is_some(),
+                    least,
+                    most,
                 }
             })
             .collect()
@@ -148,7 +159,7 @@ mod tests {
         let settings = Settings { title_fades: true, ..Default::default() };
         let fixes = BTreeMap::from([(0, "Hello".to_owned())]);
         let face = Face { top: 0.4, bottom: 0.6 };
-        let wanted = [(7, 4, 3, (3000, 4000)), (8, 2, 3, (4000, 3000))];
+        let wanted = [(7, 4, 3, (3000, 4000), None), (8, 2, 3, (4000, 3000), None)];
         let shown = preview(PHONE, "Three things", &settings, &[face; 20], Some((&prepared, &fixes)), &wanted);
         let title = look::title("Three things", Look::Classic, PHONE, look::face_top(&[face; 20])).unwrap();
         assert_eq!(shown.title.unwrap().y, title.y);
@@ -161,11 +172,20 @@ mod tests {
         );
         let tall = &shown.photos[1];
         assert!((tall.width * 1080.0 / (tall.height * 1920.0) - 0.75).abs() < 0.001, "{tall:?}");
+        assert!((tall.x, tall.own) == (0.5, false) && tall.least < tall.width && tall.width < tall.most, "{tall:?}");
+        // One that was dragged is where it was left, at the same time; the other does not move.
+        let spot = Spot { x: 0.3, y: 0.7, width: 0.4 };
+        let dragged = [(7, 4, 3, (3000, 4000), Some(spot)), wanted[1]];
+        let now = preview(PHONE, "Three things", &settings, &[face; 20], Some((&prepared, &fixes)), &dragged);
+        assert_eq!(now.photos[0], shown.photos[0]);
+        let moved = &now.photos[1];
+        assert_eq!((moved.x, moved.y, moved.own, moved.start_us), (0.3, 0.7, true, tall.start_us));
+        assert!((moved.width - 0.4).abs() < 1e-9 && (moved.height - 0.3).abs() < 1e-9, "{moved:?}");
     }
 
     #[test]
     fn before_the_words_are_known_there_is_an_example() {
-        let shown = preview(PHONE, "", &Settings::default(), &[], None, &[(1, 0, 3, (10, 10))]);
+        let shown = preview(PHONE, "", &Settings::default(), &[], None, &[(1, 0, 3, (10, 10), None)]);
         assert!(shown.title.is_none() && shown.lines.is_empty() && shown.photos.is_empty());
         assert!(!shown.caption.text.is_empty());
     }
