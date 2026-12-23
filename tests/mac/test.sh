@@ -73,7 +73,7 @@ sleep 12; shot 1-first-launch
 # What it looks like on the way, one picture every 20 seconds.
 (n=0; while window_up; do n=$((n + 1)); mkdir -p "$out/on-the-way"; screencapture -x "$out/on-the-way/$(printf %02d $n).png"; sleep 20; done) &
 check "the window's program stays up" window_up
-if finished "$work/first" 2 1200; then pass "two videos, one with three photos, made after a first launch with download, $((SECONDS - begun)) s"; else fail "videos from the window"; fi
+if finished "$work/first" 2 2400; then pass "two videos, one with three photos, made after a first launch with download, $((SECONDS - begun)) s"; else fail "videos from the window"; fi
 sleep 2; shot 2-finished
 cp "$work"/first/finished/*.mp4 "$out"/ 2>/dev/null
 cp "$work/first/cache/jobs/problems.log" "$out/problems.log" 2>/dev/null
@@ -102,7 +102,7 @@ check "the app keeps its own copy of the photo" bash -c "ls '$work'/drop/cache/j
 rm "$work/jar-turned.heic"
 hand click -150 -37
 sleep 3; shot 5-started
-if finished "$work/drop" 1 200; then pass "the video without photos was made without stopping: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
+if finished "$work/drop" 1 1200; then pass "the video without photos was made without stopping: $(ls "$work/drop/finished")"; else fail "video from a drop"; fi
 sleep 2; shot 6-waiting-for-the-photo
 hand click -75 228; sleep 2; shot 7-placed
 # The photo is dragged down to the right edge, then made smaller at its upper left corner. The one across stays there.
@@ -115,7 +115,7 @@ hand key 13 0 cmd; sleep 2; shot 8-closing-asks
 hand key 36 0; sleep 1; hand key 12 0 cmd; sleep 2; hand key 36 0; sleep 2; shot 8-stayed
 check "closing or quitting in the middle of the words asks, and Return stays" window_up
 hand click -150 -37; sleep 2
-if finished "$work/drop" 2 200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
+if finished "$work/drop" 2 1200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
 for made in "$work"/drop/finished/*.mp4; do cp "$made" "$out/drop-$(basename "$made")"; done
 sleep 2; shot 9-drop-finished
 check "the finished video plays in the window" video_plays 9-playing

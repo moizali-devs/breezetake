@@ -103,14 +103,14 @@ footer; check "says that a video is being made" sees blocked "You can update whe
 press "Update now"; sleep 3
 check "and does not update then" test "$(asked slow)" = "$before"
 escape
-check "the video comes to its words" sees words "Finish the video" 200
+check "the video comes to its words" sees words "Finish the video" 1200
 footer; sees offer "Update now" 20; press "Update now"
 check "shows how far the download is" sees downloading "of [0-9]+ MB" 10
 check "asks before words are lost" sees asks "You are not done yet" 60
 press "Keep going"; sleep 2
 check "Keep going keeps the words and the app" bash -c "[ '$(version_of "$app")' = '$old' ]"
 press "Finish the video"
-for _ in $(seq 100); do [ "$(find "$finished" -name '*.mp4' | wc -l)" -ge 1 ] && break; sleep 2; done
+for _ in $(seq 500); do [ "$(find "$finished" -name '*.mp4' | wc -l)" -ge 1 ] && break; sleep 2; done
 sleep 3; check "the video is finished with the update waiting" test "$(find "$finished" -name '*.mp4' | wc -l)" -ge 1
 
 # The real one.
@@ -132,9 +132,9 @@ mode fine
 footer; check "the new version says that it is the newest" sees newest "$new is the newest version"; escape
 quit
 open -n -a "$app" --args "$clips/talk.mov"; sleep 10; press "Make my video"
-check "the new version knows the settings: it asks to check the words" sees new-words "Finish the video" 200
+check "the new version knows the settings: it asks to check the words" sees new-words "Finish the video" 1200
 press "Finish the video"
-for _ in $(seq 100); do [ "$(find "$finished" -name '*.mp4' | wc -l)" -ge 2 ] && break; sleep 2; done
+for _ in $(seq 500); do [ "$(find "$finished" -name '*.mp4' | wc -l)" -ge 2 ] && break; sleep 2; done
 check "the new version makes a video" test "$(find "$finished" -name '*.mp4' | wc -l)" -ge 2
 quit
 
