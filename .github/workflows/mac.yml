@@ -11,6 +11,10 @@ on:
       tested_run:
         description: Use the app that this earlier run built (its number) instead of building a new one
         default: ''
+      only_live:
+        description: Build nothing, only check what people get now
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -27,6 +31,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ inputs.publish }}
+          TESTED_RUN: ${{ inputs.tested_run }}
         run: |
           version=$(node scripts/version.mjs --check)
           echo "Version $version"
@@ -35,9 +40,14 @@ jobs:
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::$version is out already. Run node scripts/version.mjs with a higher number"; exit 1
           fi
+          # GitHub refuses a release of a commit whose workflow files differ from those on main.
+          if [ -n "$TESTED_RUN" ]; then
+            git fetch -q --depth 1 origin "$(gh run view "$TESTED_RUN" --repo "$GITHUB_REPOSITORY" --json headSha -q .headSha)"
+            git diff --quiet FETCH_HEAD HEAD -- .github/workflows || { echo "::error::The workflow changed after run $TESTED_RUN. Build again: leave tested_run empty"; exit 1; }
+          fi
   build:
     needs: ready
-    if: inputs.tested_run == ''
+    if: inputs.tested_run == '' && !inputs.only_live
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -232,7 +242,7 @@ jobs:
   # What everybody gets now, seen from outside.
   live:
     needs: publish
-    if: "!cancelled() && needs.publish.result == 'success'"
+    if: "!cancelled() && (needs.publish.result == 'success' || inputs.only_live)"
     runs-on: macos-15
     timeout-minutes: 15
     steps:

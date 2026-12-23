@@ -27,7 +27,7 @@ cargo test -p breezetake-pipeline
 3. Commit and push to `main`.
 4. Open Actions, choose **Mac app**, press **Run workflow**, tick **Publish** and start it. Or: `gh workflow run mac.yml -f publish=true`.
 
-That builds the app, signs the update, tests it on two Macs and only then publishes it. From that moment every Breezetake from 0.5.0 on offers it. When a test fails, nothing is published. A run without **Publish** only builds and tests; give its number as `tested_run`, with **Publish**, to publish exactly what it built.
+That builds the app, signs the update, tests it on two Macs and only then publishes it. From that moment every Breezetake from 0.5.0 on offers it. When a test fails, nothing is published. A run without **Publish** only builds and tests; give its number as `tested_run`, with **Publish**, to publish exactly what it built. That works as long as the workflow file has not changed since. `gh workflow run mac.yml -f only_live=true` only checks what people get now.
 
 The update is signed with the key in the `release` environment of this repository, which only `main` can use. Its public half is in `src-tauri/tauri.conf.json`. **Apps that are installed accept no other key, so without it they can never be updated again.** Never replace or publish it.
 
