@@ -115,12 +115,16 @@ hand key 36 0; sleep 1; hand key 12 0 cmd; sleep 2; hand key 36 0; sleep 2; shot
 check "closing or quitting in the middle of the words asks, and Return stays" window_up
 hand click -150 -37; sleep 2
 if finished "$work/drop" 2 200; then pass "the photo was placed on a word with real clicks and its video made, original deleted"; else fail "video with a placed photo"; fi
-# The photo's rose edge is where it was put, and not where the app had it. It is there from about 7 to 10 seconds on.
-rose() { local r g b; read -r r g b < <(swift "$here/mouse.swift" look "$work/drop/finished/face edited.mp4" "$1" "$2" 8.5 2>/dev/null); note "colour at $1 $2: $r $g $b"; [ "${r:-0}" -gt 200 ] && [ "$g" -gt 110 ] && [ "$g" -lt 215 ] && [ $((r - g)) -gt 20 ] && [ $((g - b)) -gt -10 ]; }
-if rose 0.64 0.62 && ! rose 0.2 0.45 && ! rose 0.35 0.6; then pass "the photo is in the video where it was dragged, and smaller"; else fail "the place of the dragged photo"; fi
 for made in "$work"/drop/finished/*.mp4; do cp "$made" "$out/drop-$(basename "$made")"; done
 sleep 2; shot 9-drop-finished
 check "the finished video plays in the window" video_plays 9-playing
+# At 8.5 seconds the finished video shows the photo: its rose edge is where it was put, not where the app had it.
+hand click 468 577; sleep 2; shot 9-dragged-photo
+rose() { # <x> <y> on the screen
+  local r g b; read -r r g b < <(swift "$here/mouse.swift" look "$out/9-dragged-photo.png" "$1" "$2"); note "colour at $1 $2: $r $g $b"
+  [[ "$r$g$b" =~ ^[0-9]+$ ]] && [ "$r" -gt 200 ] && [ "$g" -gt 110 ] && [ "$g" -lt 215 ] && [ $((r - g)) -gt 20 ] && [ $((g - b)) -gt -10 ]
+}
+if rose 497 392 && ! rose 381 312 && ! rose 420 383; then pass "the photo is in the video where it was dragged, and smaller"; else fail "the place of the dragged photo"; fi
 # Command and Backspace: in the title they delete the text; elsewhere they remove the video, whose photo goes 12 s later.
 has_photo() { ls "$work"/drop/cache/jobs/*-photos/*.heic >/dev/null 2>&1; }
 hand click -150 94; hand key 0 0; hand key 11 0; sleep 1; shot 9-title-typed

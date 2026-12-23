@@ -2,12 +2,11 @@
 // small window of its own starts; `click` presses the mouse there; `key` brings the app forward and presses the key
 // with the code x. x and y are points from the window's top left
 // corner, or from its bottom right one when negative.
-// `pull` presses at one place and lets go at another. `look` says which colour a video has at a time and a place, given
-// as shares of its picture.
+// `pull` presses at one place and lets go at another. `look` says which colour a screenshot has at a
+// place on the screen.
 // swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0 [cmd]
-//   | pull <app name> <x> <y> <to x> <to y> | look <video> <x share> <y share> <seconds>
+//   | pull <app name> <x> <y> <to x> <to y> | look <screenshot> <x> <y>
 import AppKit
-import AVFoundation
 
 let given = CommandLine.arguments
 let file = URL(fileURLWithPath: given.count > 5 ? given[5] : "/")
@@ -30,16 +29,10 @@ final class Source: NSView, NSDraggingSource {
 }
 
 if given[1] == "look" {
-    let frames = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: owner)))
-    frames.requestedTimeToleranceBefore = .zero
-    frames.requestedTimeToleranceAfter = .zero
-    let image = try! frames.copyCGImage(at: CMTime(seconds: Double(given[5])!, preferredTimescale: 600), actualTime: nil)
-    let place = CGRect(x: Double(given[3])! * Double(image.width) - 4, y: Double(given[4])! * Double(image.height) - 4, width: 8, height: 8)
-    var colour = [UInt8](repeating: 0, count: 4)
-    let one = CGContext(data: &colour, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    one.interpolationQuality = .medium
-    one.draw(image.cropping(to: place)!, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-    print(colour[0], colour[1], colour[2])
+    guard let data = FileManager.default.contents(atPath: owner), let picture = NSBitmapImageRep(data: data) else { print("no picture"); exit(2) }
+    let dots = Double(picture.pixelsWide) / Double(NSScreen.screens[0].frame.width)
+    guard let colour = picture.colorAt(x: Int(Double(given[3])! * dots), y: Int(Double(given[4])! * dots))?.usingColorSpace(.sRGB) else { print("no colour"); exit(2) }
+    print(Int(colour.redComponent * 255), Int(colour.greenComponent * 255), Int(colour.blueComponent * 255))
     exit(0)
 }
 

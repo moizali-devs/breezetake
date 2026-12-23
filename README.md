@@ -127,7 +127,7 @@ What was measured for version 0.4.0, on real phone clips and on made-up ones. Ro
 | **Stop** | Work ends in under half a second, and no half-made file is left behind (0.3.1) |
 | **Photos** | Landscape, portrait, very tall, very wide, 108 megapixels, transparent, turned by EXIF and HEIC; on the first word, the last word and two words in a row (0.2.0) |
 | **Bad files** | Damaged videos and photos, silent videos and a crash of the engine each get a plain message, and the rest of the batch goes on (0.3.1) |
-| **On a Mac** | The finished disk image, on a GitHub Mac (macOS 15.8, virtual M2 Pro) without Homebrew: first download and two videos in about two minutes, then videos and an iPhone-style HEIC dragged in, placed and finished with real mouse events, in light and dark. An HEVC original and a finished video play in the window. Quitting in the middle asks, and the keys for Close, Quit and Remove do what they should, also while typing |
+| **On a Mac** | The finished disk image, on a GitHub Mac (macOS 15.8, virtual M2 Pro) without Homebrew: first download and two videos in about two minutes, then videos and an iPhone-style HEIC dragged in, placed, dragged, resized and finished with real mouse events, in light and dark. In the finished video the photo was where the window had shown it. An HEVC original and a finished video play in the window. Quitting in the middle asks, and the keys for Close, Quit and Remove do what they should, also while typing |
 
 Not tested: a physical Mac, and macOS 26 or newer.
 
