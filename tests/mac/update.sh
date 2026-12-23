@@ -7,7 +7,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 app="/Applications/Breezetake.app"; exe="$app/Contents/MacOS/breezetake"; bad=0
-[ "$1" = live ] && { live=1; dmg=$2; results=$3; } || { live=0; dmg=$1; package=$2; clips=$3; results=$4; }
+[ "$1" = live ] && { live=1; dmg=$2; results=$3; } || { live=0; dmg=$1; package=$(cd "$2" && pwd); clips=$(cd "$3" && pwd); results=$4; }
 mkdir -p "$results"; out=$(cd "$results" && pwd)
 pass() { echo "PASS  $*" | tee -a "$out/update.txt"; }
 fail() { echo "FAIL  $*" | tee -a "$out/update.txt"; bad=1; }
@@ -83,6 +83,7 @@ serve
 check "this Mac takes the test server for GitHub" bash -c "curl -fsS https://github.com/moizali-devs/breezetake/releases/latest/download/latest.json | grep -q '\"$old\"'"
 
 open -n -a "$app" --args "$clips/face.mp4"; sleep 10
+check "a video is open" sees video "Make my video"
 footer; check "says so when there is nothing newer" sees up-to-date "$old is the newest version"; escape
 stop_serving
 footer; check "without internet it says so" sees offline "could not be reached"; escape
@@ -98,7 +99,7 @@ done
 
 mode slow; before=$(asked slow)
 press "Make my video"; sleep 3
-footer; check "says that a video is being made" sees blocked "A video is being made" 20
+footer; check "says that a video is being made" sees blocked "You can update when it is done" 20
 press "Update now"; sleep 3
 check "and does not update then" test "$(asked slow)" = "$before"
 escape

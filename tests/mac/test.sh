@@ -83,7 +83,8 @@ check "nothing keeps running after quitting" bash -c "! pgrep -f 'breezetake mcp
 
 mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
 cp "$in/talk.mov" "$work/Dragged in.mov"
-hand() { swift "$here/mouse.swift" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
+swiftc -O -o "$work/hand" "$here/mouse.swift" || exit 1
+hand() { "$work/hand" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
 video_plays() { # the same spot in the middle of the window twice, a moment apart
   hand key 49 0; sleep 1; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$out/$1-later.png"; hand key 49 0
   ! cmp -s "$out/$1.png" "$out/$1-later.png"
@@ -121,7 +122,7 @@ check "the finished video plays in the window" video_plays 9-playing
 # At 8.5 seconds the finished video shows the photo: its rose edge is where it was put, not where the app had it.
 hand click 468 577; sleep 2; shot 9-dragged-photo
 rose() { # <x> <y> on the screen
-  local r g b; read -r r g b < <(swift "$here/mouse.swift" look "$out/9-dragged-photo.png" "$1" "$2"); note "colour at $1 $2: $r $g $b"
+  local r g b; read -r r g b < <("$work/hand" look "$out/9-dragged-photo.png" "$1" "$2"); note "colour at $1 $2: $r $g $b"
   [[ "$r$g$b" =~ ^[0-9]+$ ]] && [ "$r" -gt 200 ] && [ "$g" -gt 110 ] && [ "$g" -lt 215 ] && [ $((r - g)) -gt 20 ] && [ $((g - b)) -gt -10 ]
 }
 if rose 497 392 && ! rose 381 312 && ! rose 420 383; then pass "the photo is in the video where it was dragged, and smaller"; else fail "the place of the dragged photo"; fi

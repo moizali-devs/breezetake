@@ -4,10 +4,10 @@ Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.
 
 ## 0.5.0, 24 December 2026
 
-- Breezetake updates itself. Click Check for updates at the bottom of the window. When there is a new version, it shows what is new and asks before it downloads anything.
-- When the app opens it asks GitHub once whether there is a new version, and shows that in the same place. Nothing else is sent, and without internet nothing happens.
-- An update waits while a video is being made and asks before words or photos would be lost. Your settings and the speech tools stay.
-- Only an update signed by the maker of Breezetake is installed. When something goes wrong, the version you have stays as it is.
+- Breezetake updates itself. Click Check for updates at the bottom of the window.
+- You see what is new first. Nothing is downloaded until you click Update now.
+- An update never interrupts a video, and your settings stay.
+- When it opens, the app asks GitHub for the newest version. It sends nothing about you.
 
 ## 0.4.0, 24 December 2026
 
