@@ -54,7 +54,6 @@ for _ in $(seq 300); do [ -d "$data/engine/models" ] && ! pgrep -f "breezetake f
 sleep 3; check "the older version has its speech tools: $(du -sh "$data/engine/models" | cut -f1)" sees tools "Drop your"
 quit
 marks() { (cd "$data/engine/models" && find . -type f -exec shasum -a 256 {} + | sort); shasum -a 256 < "$data/settings.json"; }
-marks > "$work/before"
 
 # github.com is this Mac now.
 site="$work/site"; mkdir "$site"; cp "$package"/* "$site/"; echo "$old" > "$site/old-version"; echo same > "$site/mode"; touch "$site/requests.log"
@@ -114,7 +113,10 @@ for _ in $(seq 500); do [ "$(find "$finished" -name '*.mp4' | wc -l)" -ge 1 ] &&
 sleep 3; check "the video is finished with the update waiting" test "$(find "$finished" -name '*.mp4' | wc -l)" -ge 1
 
 # The real one.
-was=$(pgrep -f "^$exe" | head -1); footer; sees ready "Ready to install" 10; press "Install"
+was=$(pgrep -f "^$exe" | head -1); footer; sees ready "Ready to install" 10
+# Now and not earlier: making a video may keep things of its own there.
+marks > "$work/before"; note "$(wc -l < "$work/before" | tr -d ' ') files of the person"
+press "Install"
 for _ in $(seq 60); do now=$(pgrep -f "^$exe" | head -1); [ -n "$now" ] && [ "$now" != "$was" ] && break; sleep 0.5; done
 sees opened-again "now version|Drop your" 30
 note "process $was became ${now:-none}"
@@ -124,6 +126,7 @@ check "the new app's signature is whole" codesign --verify --deep --strict "$app
 check "nothing of the engine kept running" bash -c "! pgrep -f 'breezetake mcp'"
 marks > "$work/after"
 check "settings and speech tools are the same files" cmp "$work/before" "$work/after"
+diff "$work/before" "$work/after" | while read -r line; do note "$line"; done
 check "nothing was left beside the app" bash -c "! ls -A /Applications | grep -E 'breezetake-|tauri_'"
 note "quarantine after the update: $(xattr -p com.apple.quarantine "$app" 2>&1 | tail -1)"
 note "Gatekeeper's opinion, only asked for quarantined apps: $(spctl --assess --type execute -vv "$app" 2>&1 | tr '\n' ' ')"
