@@ -26,6 +26,10 @@ These are Nuzky's and are built into the engine, also where Breezetake does not 
 - **Sample video** (`assets/sample/`): CC BY 3.0, by Dianne Glavaš. `ATTRIBUTION.txt` has the full line. The pictures in the README and the test clips come from it.
 - The mountain, jar and circle pictures in `tests/mac/photos/` were drawn for this repository and are under its licence.
 
+## Songs
+
+The music on the app's list is not in the app or in this repository. It is downloaded from the release [`songs-1`](https://github.com/moizali-devs/breezetake/releases/tag/songs-1) when somebody picks a song, and used only when its size and SHA-256 match the list. `crates/pipeline/songs.json` names the title, artist, licence and source page of each. All are CC0 1.0 or in the public domain, so they need no credit. They were converted to AAC and set to one loudness.
+
 ## Downloaded models
 
 Models are not bundled. At the first start the app downloads four files, about 1.3 GB, which `crates/pipeline/src/models.rs` names:

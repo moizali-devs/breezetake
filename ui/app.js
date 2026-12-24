@@ -135,6 +135,7 @@ video.onended = () => stopAtEnd();
 function seek(at) {
   film.at = Math.max(0, Math.min(at, film.long - 1));
   if (video.readyState) video.currentTime = toSource(film.at) / 1e6;
+  tune.fresh = true;
   draw();
 }
 function stopAtEnd() {
@@ -157,6 +158,7 @@ function pause() {
   phone.classList.remove('playing');
   $('play').setAttribute('aria-label', 'Play');
   video.pause();
+  sing();
 }
 function follow() {
   if (!film.playing) return;
@@ -169,6 +171,7 @@ function follow() {
       film.at = place.at;
     } else film.at = source;
     draw();
+    sing();
   }
   requestAnimationFrame(follow);
 }
@@ -243,6 +246,60 @@ async function plan() {
   film.plan = found;
   if (known && grip.moved === known) grip.moved = null;
   draw();
+}
+
+// ---- The song under the video -----------------------------------------------------------------------------------
+// The original has no music in it, so its song plays beside it, as loud as in the finished video. That has the song in
+// its sound already. `file` is what is loaded for the video `of`, `round` how often the song has begun again, `fresh`
+// says that it has to find its place, and `play` that the video starts when a song other than that has come.
+const song = new Audio();
+song.preload = 'auto';
+const tune = { key: '', of: null, file: null, round: 0, fresh: true, play: null };
+function sing() {
+  const music = film.plan?.music;
+  if (!music?.rounds.length || !tune.file || tune.of !== film.id || !film.playing || !['cut', 'whole'].includes(film.mode)) {
+    if (!song.paused) song.pause();
+    tune.fresh = true;
+    return;
+  }
+  const { rounds } = music;
+  const now = rounds.findLastIndex(([start]) => film.at >= start);
+  // Where a pause was cut the picture needs a moment to jump, and the song goes on. It is not pulled back for that.
+  if (tune.fresh || now > tune.round) {
+    tune.fresh = false;
+    tune.round = Math.max(0, now);
+    song.currentTime = Math.max(0, film.at - rounds[tune.round][0]) / 1e6;
+  }
+  const left = rounds.at(-1)[0] + rounds.at(-1)[1] - film.at;
+  song.volume = within(music.volume * (music.fade_us ? Math.min(1, left / music.fade_us) : 1), 0, 1);
+  if (song.paused && !song.ended) song.play().catch(() => {});
+}
+song.onended = () => {
+  if (!film.playing || !film.plan?.music?.rounds[tune.round + 1]) return;
+  tune.round += 1;
+  song.currentTime = 0;
+  song.play().catch(() => {});
+};
+async function loadSong(card) {
+  const key = JSON.stringify([card.id, card.song?.id, card.song?.seconds, card.song_coming?.[0], card.song_error]);
+  if (key === tune.key) return;
+  tune.key = key;
+  if (tune.of !== card.id) { tune.file = null; sing(); }
+  const file = card.song ? await invoke('song_file', { id: card.id }) : null;
+  if (key !== tune.key) return;
+  if (tune.of !== card.id || tune.file !== file) {
+    Object.assign(tune, { of: card.id, file, fresh: true });
+    if (file) song.src = convertFileSrc(file); else { song.pause(); song.removeAttribute('src'); }
+  }
+  await plan();
+  await film.loading;
+  if (key !== tune.key) return;
+  sing();
+  const { play: wish } = tune;
+  if (!wish || wish.id !== card.id || !file || card.song_coming || card.song.id === wish.not) return;
+  tune.play = null;
+  if (film.playing) return;
+  if (video.readyState) play(); else video.addEventListener('loadeddata', play, { once: true });
 }
 
 // ---- The photo on the video: dragged, pulled at its corners, or moved with the keys -----------------------------
@@ -660,6 +717,7 @@ $('cards').onkeydown = (event) => {
 function choose(id) {
   if (chosen === id) return;
   closeWord();
+  closeSongs();
   chosen = id;
   phone.classList.remove('finished');
   document.querySelector('[name=versus][value=after]').checked = true;
@@ -680,8 +738,8 @@ function remove(id) {
   });
 }
 // Starts one video, or all that are ready. When they could not be saved, the folder is asked for first.
-async function start(id) {
-  try { await invoke('start', { id }); folderBad(''); } catch (error) { folderBad(error); }
+async function start(id, noSong = false) {
+  try { await invoke('start', { id, noSong }); folderBad(''); } catch (error) { folderBad(error); }
 }
 function folderBad(text) {
   $('folder-bad').textContent = text;
@@ -742,9 +800,170 @@ function showPhotos(card) {
   $('photo-hint').classList.toggle('bad', !!bad);
 }
 
+// The song of the video, or the button for one.
+function showSong(card) {
+  const [coming, much] = card.song_coming ?? [];
+  const key = JSON.stringify([card.id, card.song?.id, card.song?.title, card.song_before, coming, much && Math.round(much * 100), card.song_error]);
+  if (key === showSong.key) return;
+  showSong.key = key;
+  const note = card.song_error ?? (coming ? `Getting \u201c${coming}\u201d${much ? `, ${Math.round(much * 100)}%` : ''}` : card.song && card.song_before ? 'The song of your last video. Keep it, change it or take it away.' : '');
+  $('song-note').textContent = note;
+  $('song-note').hidden = !note;
+  $('song-note').classList.toggle('bad', !!card.song_error);
+  const shape = JSON.stringify([card.id, card.song?.id]);
+  if (shape === showSong.shape) return;
+  showSong.shape = shape;
+  if (!card.song) {
+    $('song').replaceChildren(make('button', { id: 'song-open', className: 'photo-add first', onclick: openSongs }, icon('song'), 'Add song'));
+    return;
+  }
+  const change = Object.assign(button('Change', openSongs), { id: 'song-open' });
+  change.setAttribute('aria-label', `Change the song, now ${card.song.title}`);
+  const off = make('button', { className: 'off', title: 'Make this video without music', onclick: async () => { await invoke('remove_song', { id: card.id }); await refresh(); $('song-open').focus(); } }, icon('close'));
+  off.setAttribute('aria-label', `Remove ${card.song.title}`);
+  $('song').replaceChildren(make('div', { className: 'tune' }, icon('song'), make('b', { textContent: card.song.title, title: card.song.title, dir: 'auto' }), change, off));
+}
+
+// The list of songs. `open` is the video it is open for.
+const MOODS = { happy: 'Happy', sad: 'Sad', calm: 'Calm', hype: 'Hype', serious: 'Serious', funny: 'Funny', inspiring: 'Inspiring', dark: 'Dark' };
+const listing = { open: null, all: null, mood: '', key: '', rows: [], asks: null };
+async function openSongs() {
+  const card = current();
+  if (!card || locked(card)) return;
+  Object.assign(listing, { open: card.id, mood: '', key: '' });
+  invoke('choosing_song', { open: true });
+  show(view);
+  await showSongs();
+  $('tunes').scrollTop = 0;
+  // The one that is chosen comes into sight.
+  const on = listing.rows.find((row) => row.root.classList.contains('on'));
+  (on?.main ?? $('own-song')).focus({ preventScroll: true });
+  on?.root.scrollIntoView({ block: 'nearest' });
+  invoke('check_songs');
+  // Without internet it is asked for again, so songs come back by themselves.
+  clearInterval(listing.asks);
+  listing.asks = setInterval(() => { if (listing.all?.online === false) invoke('check_songs'); }, 8000);
+}
+function closeSongs(back = false) {
+  if (listing.open === null) return;
+  listing.open = null;
+  clearInterval(listing.asks);
+  invoke('choosing_song', { open: false });
+  if (!back) return;
+  show(view);
+  $('song-open')?.focus();
+}
+async function showSongs() {
+  const id = listing.open;
+  listing.all = await invoke('songs');
+  if (id === null || listing.open !== id) return;
+  const { songs, own, recent } = listing.all;
+  const moods = Object.keys(MOODS).filter((mood) => songs.some((one) => one.moods.includes(mood)));
+  if (!moods.includes(listing.mood)) listing.mood = '';
+  const every = [...songs, ...own];
+  const lately = recent.map((one) => every.find((other) => other.id === one));
+  const parts = listing.mood ? [['', songs.filter((one) => one.moods.includes(listing.mood))]]
+    : [['Used last', lately], ['My songs', own], [lately.length || own.length ? 'All songs' : '', songs]].filter(([, some]) => some.length);
+  const key = JSON.stringify([listing.mood, moods, parts.map(([name, some]) => [name, some.map((one) => one.id)])]);
+  if (key !== listing.key) {
+    const top = $('tunes').scrollTop;
+    const at = listing.rows.find((row) => row.root.contains(document.activeElement))?.of;
+    listing.key = key;
+    listing.rows = [];
+    $('moods').hidden = moods.length < 2;
+    const had = document.activeElement?.closest?.('#moods');
+    $('moods').replaceChildren(...['', ...moods].map((mood) => {
+      const chip = make('button', { textContent: mood ? MOODS[mood] : 'All', onclick: () => { listing.mood = mood; $('tunes').scrollTop = 0; showSongs(); } });
+      chip.setAttribute('aria-pressed', mood === listing.mood);
+      return chip;
+    }));
+    if (had) $('moods').querySelector('[aria-pressed=true]').focus();
+    $('tunes').replaceChildren(...parts.flatMap(([name, some]) => {
+      const list = make('ul', {}, ...some.map((one) => { const row = songRow(one); listing.rows.push(row); return row.root; }));
+      list.setAttribute('aria-label', name || (listing.mood ? `${MOODS[listing.mood]} songs` : 'Songs'));
+      return name ? [make('h3', { className: 'head', textContent: name }), list] : [list];
+    }));
+    $('tunes').scrollTop = top;
+    if (at) listing.rows.find((row) => row.of === at)?.main.focus({ preventScroll: true });
+  }
+  const card = current();
+  for (const row of listing.rows) updateSong(row, every.find((one) => one.id === row.of), card);
+}
+function songRow(one) {
+  const row = { of: one.id, sign: make('span', { className: 'sign' }), about: make('small'), state: '' };
+  row.main = make('button', { className: 'sings', onclick: () => chooseSong(row.of) }, row.sign,
+    make('span', { className: 'lines' }, make('b', { textContent: one.title, title: one.title, dir: 'auto' }), row.about), make('time', { textContent: time(one.seconds * 1e6) }));
+  row.root = make('li', {}, row.main);
+  if (one.own) {
+    const off = make('button', { className: 'off', title: 'Take it off the list', onclick: () => invoke('forget_song', { song: one.id }) }, icon('close'));
+    off.setAttribute('aria-label', `Take ${one.title} off the list`);
+    row.root.append(off);
+  }
+  return row;
+}
+function updateSong(row, one, card) {
+  const on = card.song?.id === one.id;
+  const away = !one.here && one.getting === null && listing.all.online === false;
+  row.root.classList.toggle('on', on);
+  row.main.setAttribute('aria-pressed', on);
+  row.main.setAttribute('aria-disabled', away);
+  const state = one.getting !== null ? 'ring' : on ? 'check' : one.here ? 'play' : 'get';
+  if (row.state !== state) {
+    row.state = state;
+    if (state === 'ring') {
+      const svg = icon('check');
+      svg.classList.add('ring');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.innerHTML = '<circle cx="8" cy="8" r="6.5" pathLength="100"/><circle cx="8" cy="8" r="6.5" pathLength="100"/>';
+      row.sign.replaceChildren(svg);
+    } else row.sign.replaceChildren(icon(state));
+  }
+  if (state === 'ring') row.sign.firstChild.lastChild.style.strokeDashoffset = 100 - one.getting * 100;
+  row.about.textContent = one.getting !== null ? `Getting it, ${Math.round(one.getting * 100)}%` : away ? 'Connect to the internet to get this song.' : one.error ?? one.artist;
+  row.about.classList.toggle('bad', !away && one.getting === null && !!one.error);
+}
+// A click on the song that is chosen plays or stops the video.
+function chooseSong(id) {
+  const card = current();
+  const one = [...listing.all.songs, ...listing.all.own].find((other) => other.id === id);
+  if (!card || !one) return;
+  if (!one.here && listing.all.online === false && one.getting === null) { invoke('check_songs'); return; }
+  if (card.song?.id === id && !card.song_coming && one.here) { playOrPause(); return; }
+  document.querySelector('[name=versus][value=after]').checked = true;
+  tune.play = { id: card.id, not: card.song?.id === id ? null : card.song?.id };
+  invoke('choose_song', { id: card.id, song: id });
+}
+$('own-song').onclick = () => {
+  const card = current();
+  if (!card) return;
+  tune.play = { id: card.id, not: card.song?.id };
+  invoke('pick_song', { id: card.id });
+};
+$('listing').onkeydown = (event) => {
+  if (event.key === 'Escape') { event.preventDefault(); closeSongs(true); return; }
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  const at = listing.rows.findIndex((row) => row.root.contains(document.activeElement));
+  const next = listing.rows[at < 0 ? (step > 0 ? 0 : -1) : at + step];
+  if (next) { event.preventDefault(); next.main.focus(); }
+};
+function songFoot(card) {
+  const [coming, much] = card.song_coming ?? [];
+  const key = JSON.stringify(['songs', card.id, card.song?.title, coming, much && Math.round(much * 20), card.song_error]);
+  $('foot-meter').hidden = true;
+  if (key === showFoot.key) return;
+  const had = $('foot-buttons').contains(document.activeElement);
+  showFoot.key = key;
+  const say = coming ? `Getting \u201c${coming}\u201d` : card.song_error ?? (card.song ? `With \u201c${card.song.title}\u201d` : 'Click a song to hear it with your video.');
+  $('foot-say').replaceChildren(make('span', { className: !coming && card.song_error ? 'bad' : '', textContent: say }));
+  const done = button('Done', () => closeSongs(true), 'main');
+  $('foot-buttons').replaceChildren(done);
+  if (had) done.focus();
+}
+
 // The steps of a video being made, in the order they come.
 const STEPS = {
-  hear: ['Listening to what you say', ['Starting', 'Opening the video', 'Listening to what you say']],
+  hear: ['Listening to what you say', ['Starting', 'Getting your song', 'Opening the video', 'Listening to what you say']],
   cut: ['Cutting the pauses', ['Cutting the quiet parts']],
   room: ['Finding room for the words', ['Finding room for the words']],
   you: ['', []],
@@ -813,7 +1032,8 @@ function showFoot(card) {
       }
       return [say('Your video is ready', [card.cut_us && `${time(card.clip.duration_us)} is now ${time(card.cut_us)}.`, lost && `${lost}.`].filter(Boolean).join(' ')), [redo, where('main'), ...others]];
     },
-    failed: () => [say('', card.error, true), [...(card.output ? [where('')] : []), button('Try again', () => start(id), 'main'), ...others]],
+    failed: () => [say('', card.error, true), [...(card.output ? [where('')] : []), button('Try again', () => start(id), 'main'),
+      ...(card.bad_song ? [button('Make it without music', () => start(id, true), 'wide')] : []), ...others]],
     unusable: () => [[], [...(ready ? [goAll('main')] : [button('Remove it from the list', () => remove(id), 'main')])]],
   }[status]();
   $('foot-say').replaceChildren(...words);
@@ -867,7 +1087,7 @@ function show(next) {
   $('drop').hidden = !!card;
   $('show').hidden = !card;
   $('strip').hidden = !card?.clip;
-  if (!card) { pause(); film.id = null; film.key = ''; video.removeAttribute('src'); video.load(); $('versus').hidden = true; checker.id = null; return; }
+  if (!card) { pause(); film.id = null; film.key = ''; video.removeAttribute('src'); video.load(); $('versus').hidden = true; checker.id = null; closeSongs(); return; }
 
   const open = card.status !== 'unusable';
   $('film-name').textContent = card.name;
@@ -882,21 +1102,27 @@ function show(next) {
 
   const working = making(card);
   const checking = card.status === 'checking';
-  $('compose').hidden = working || checking;
+  if (listing.open !== null && (listing.open !== card.id || working || checking || !open)) closeSongs();
+  const songs = listing.open !== null;
+  $('listing').hidden = !songs;
+  $('compose').hidden = working || checking || songs;
   $('working').hidden = !working;
   $('checking').hidden = !checking;
-  $('panel-title').textContent = working ? 'Making your video' : checking ? (card.photos.length ? 'Place your photos' : 'Check the words') : 'Your video';
-  $('title-part').hidden = $('photo-part').hidden = !open;
+  $('panel-title').textContent = working ? 'Making your video' : checking ? (card.photos.length ? 'Place your photos' : 'Check the words') : songs ? 'Choose a song' : 'Your video';
+  $('title-part').hidden = $('photo-part').hidden = $('song-part').hidden = !open;
   if (title.of !== card.id || (title.value !== card.title && document.activeElement !== title)) { title.of = card.id; title.value = card.title; }
   if (!$('compose').hidden) grow();
   showPhotos(card);
+  showSong(card);
+  if (songs) showSongs();
   if (working) showSteps(card); else delete showSteps.key;
-  showFoot(card);
+  if (songs) songFoot(card); else showFoot(card);
 
   if (card.clip) {
     if (moved || fit.of !== card.id) { fit(moved && fit.of === card.id); fit.of = card.id; }
-    showFilm(card);
+    film.loading = showFilm(card);
     showStrip(card);
+    loadSong(card);
     const key = JSON.stringify([card.id, card.status, card.studied, card.kept.length, card.photos.map((photo) => [photo.id, photo.word, photo.seconds, photo.size, photo.spot]), card.fixes, card.title, settings]);
     if (key !== show.planned) { show.planned = key; plan().then(() => { if (current()) pins(current()); }); }
   }
@@ -1161,6 +1387,7 @@ $('drop').onpointerleave = () => closeHush(true);
 
 // ---- Files over the window: videos go anywhere, photos onto the video they belong to ----------------------------
 let photosOver = false;
+let songOver = false;
 const takes = (card) => card && card.status !== 'unusable' && !locked(card);
 function cardAt([x, y]) {
   const id = Number(document.elementFromPoint(x, y)?.closest('#cards li')?.dataset.id);
@@ -1168,13 +1395,15 @@ function cardAt([x, y]) {
   return takes(card) ? card.id : null;
 }
 function aim(at) {
-  const id = photosOver && at ? cardAt(at) : null;
+  const id = (photosOver || songOver) && at ? cardAt(at) : null;
   for (const [one, row] of rows) row.root.classList.toggle('target', one === id);
-  document.body.classList.toggle('photo-target', id !== null && id === chosen);
+  document.body.classList.toggle('photo-target', photosOver && id !== null && id === chosen);
+  document.body.classList.toggle('song-target', songOver && id !== null && id === chosen);
 }
 function drag(files) {
   document.body.classList.toggle('dragging', !!files?.videos);
   photosOver = !!files?.photos.length;
+  songOver = !!files?.song;
   $('veil').firstElementChild.textContent = 'Drop to add';
   aim(files?.at);
 }
@@ -1196,6 +1425,15 @@ async function dropPhotos({ photos, at }) {
   if (id !== null && await invoke('add_photos', { id, paths: photos })) { choose(id); return; }
   toast(view.cards.length ? 'This video is being made. Add photos when it is done.' : 'Add your video first, then drop the photos on it.');
 }
+async function dropSong({ song: path, at }) {
+  await refresh();
+  const id = cardAt(at);
+  if (id === null) { toast(view.cards.length ? 'This video is being made. Add the song when it is done.' : 'Add your video first, then drop the song on it.'); return; }
+  choose(id);
+  tune.play = { id, not: current().song?.id };
+  invoke('add_song', { id, path });
+}
+listen('song-dropped', ({ payload }) => dropSong(payload));
 listen('dragging', ({ payload }) => drag(payload));
 listen('dragged', ({ payload }) => aim(payload));
 listen('photos-dropped', ({ payload }) => dropPhotos(payload));

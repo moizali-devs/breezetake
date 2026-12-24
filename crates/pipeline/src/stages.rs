@@ -11,7 +11,7 @@ use crate::engine::{CANCELLED, Engine, EngineConfig};
 use crate::look::{self, Canvas, Face, PhotoPlace, Spot};
 use crate::photos::{self, Placed};
 use crate::settings::{Cuts, Settings};
-use crate::{Result, Word, captions, files, models, number};
+use crate::{Result, Word, captions, files, models, music, number, songs};
 
 /// What one job works with.
 #[derive(Clone)]
@@ -135,9 +135,17 @@ pub fn look_at(job: &Job) -> Result<(Clip, Option<String>)> {
     Ok((clip, picture))
 }
 
-/// What the window draws under and over a video before it is made: how loud the sound is from start to end, 0 to 1,
-/// and where the face is. It only makes the preview closer; the finished video looks for itself.
-pub fn study(job: &Job) -> Result<(Vec<f32>, Vec<Face>)> {
+/// What the preview goes by before a video is made.
+pub struct Study {
+    /// How loud the sound is from start to end, 0 to 1.
+    pub sound: Vec<f32>,
+    pub voice: Option<f64>,
+    pub faces: Vec<Face>,
+}
+
+/// Looks at the sound and the face, for what the window draws and plays. It only makes the preview closer; the
+/// finished video looks for itself.
+pub fn study(job: &Job) -> Result<Study> {
     let _ = std::fs::remove_dir_all(&job.folder);
     let file = job.project();
     job.new_project(&file)?;
@@ -151,18 +159,28 @@ pub fn study(job: &Job) -> Result<(Vec<f32>, Vec<Face>)> {
     ]);
     engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits}))?;
     end(&mut engine, &run)?;
-    let mut sound = Vec::new();
+    let (mut sound, mut voice) = (Vec::new(), None);
     if clip.has_audio {
-        let window = (clip.duration_us / 600).clamp(20_000, 10_000_000);
-        let ask = json!({"kind": "loudness", "asset_id": asset["id"], "params": {"window_us": window}});
-        sound = bars(&engine.job("analyze", ask, &mut |_| {}).unwrap_or_default());
+        let loudness = loudness(&mut engine, &asset).unwrap_or_default();
+        (sound, voice) = (bars(&loudness), lufs(&loudness));
     }
     engine.close();
     let faces = faces(job, &clip, clip.duration_us, 240, &mut |_| {});
     match faces {
         Err(e) if e == CANCELLED => Err(e),
-        faces => Ok((sound, faces.unwrap_or_default())),
+        faces => Ok(Study { sound, voice, faces: faces.unwrap_or_default() }),
     }
+}
+
+fn loudness(engine: &mut Engine, asset: &Value) -> Result<Value> {
+    let window = (number(asset, "durationUs") / 600).clamp(20_000, 10_000_000);
+    let ask = json!({"kind": "loudness", "asset_id": asset["id"], "params": {"window_us": window}});
+    engine.job("analyze", ask, &mut |_| {})
+}
+
+/// How loud a file is as a whole. Its quiet parts do not count. None for silence.
+fn lufs(loudness: &Value) -> Option<f64> {
+    loudness["analysis"]["integrated_lufs"].as_f64().filter(|lufs| *lufs > -69.0)
 }
 
 /// The engine's loudness in dBFS as bar heights: 0 is quiet, 1 the loudest. Silence stays flat.
@@ -209,6 +227,82 @@ fn not_a_photo(error: String) -> String {
     if error == CANCELLED || error.starts_with("ENGINE_") { error } else { format!("NOT_A_PHOTO: {error}") }
 }
 
+/// Every clip of the project.
+fn clips(state: &Value) -> impl Iterator<Item = &Value> {
+    state["tracks"].as_array().into_iter().flatten().flat_map(|t| t["clips"].as_array().into_iter().flatten())
+}
+
+/// Takes the sound out of a sound file or a video and writes it to `song`, as loud as the songs on the list, in a
+/// format every window plays. Returns its length in seconds.
+pub fn take_sound(job: &Job, song: &Path) -> Result<f64> {
+    const LONGEST_US: i64 = 20 * 60 * 1_000_000;
+    let unreadable =
+        |e: String| if e == CANCELLED || e.starts_with("ENGINE_") { e } else { format!("SONG_UNREADABLE: {e}") };
+    let file = job.project();
+    job.new_project(&file)?;
+    let mut engine = job.open(&file)?;
+    let run = begin(&mut engine, "Take the sound")?;
+    let asset = import(&mut engine, &run, &job.source).map_err(unreadable)?;
+    if asset["kind"] != "audio" && asset["hasAudio"] != true {
+        return Err("SONG_SILENT: no sound".into());
+    }
+    if (number(&asset, "durationUs") as f64) < songs::SHORTEST * 1e6 {
+        return Err("SONG_SHORT".into());
+    }
+    if lufs(&loudness(&mut engine, &asset).map_err(unreadable)?).is_none() {
+        return Err("SONG_SILENT: silence".into());
+    }
+    let add = json!([{"type": "addClip", "assetId": asset["id"], "startUs": 0}]);
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": add})).map_err(unreadable)?;
+    let state = engine.call("get_state", json!({}))?;
+    let clip = clips(&state).next().ok_or("SONG_UNREADABLE: no clip")?;
+    let long = number(clip, "durationUs").min(LONGEST_US);
+    let trim = json!([{"type": "trimClip", "clipId": clip["id"], "startUs": 0, "durationUs": long}]);
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "trim", "edits": trim})).map_err(unreadable)?;
+    end(&mut engine, &run)?;
+    let made = job.folder.join("sound.m4a");
+    engine
+        .job("export_video", json!({"path": made, "audio_only": true, "loudness": "podcast"}), &mut |_| {})
+        .map_err(unreadable)?;
+    engine.close();
+    std::fs::rename(&made, song).map_err(|e| format!("WORK_FOLDER: {e}"))?;
+    Ok(long as f64 / 1e6)
+}
+
+/// Puts the song under the whole video, well under the voice.
+fn add_song(engine: &mut Engine, run: &str, prepared: &Prepared, song: &Path) -> Result<()> {
+    let state = engine.call("get_state", json!({}))?;
+    // The original is the asset the main track is made of.
+    let source = clips(&state).find_map(|clip| clip["content"]["assetId"].as_str()).unwrap_or_default();
+    let source = state["assets"].as_array().into_iter().flatten().find(|asset| asset["id"] == source);
+    let voice = match source.map(|asset| loudness(engine, asset)) {
+        Some(Err(e)) if e == CANCELLED => return Err(e),
+        heard => heard.and_then(|heard| lufs(&heard.ok()?)),
+    };
+    let asset = import(engine, run, song).map_err(|e| match e.as_str() {
+        CANCELLED => e,
+        _ if e.starts_with("ENGINE_") => e,
+        _ => format!("SONG_FAILED: {e}"),
+    })?;
+    let rounds = music::rounds(number(&asset, "durationUs"), prepared.duration_us);
+    let edits: Vec<Value> =
+        rounds.iter().map(|(at, _)| json!({"type": "addClip", "assetId": asset["id"], "startUs": at})).collect();
+    // One by one: a round that will be shortened still reaches into the next one, which then gets a track of its own.
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "song", "edits": edits}))?;
+    let state = engine.call("get_state", json!({}))?;
+    let mix = music::mix(voice);
+    let mut edits = Vec::new();
+    for (i, (at, long)) in rounds.iter().enumerate() {
+        let is = |clip: &&Value| clip["content"]["assetId"] == asset["id"] && clip["startUs"] == *at;
+        let id = &clips(&state).find(is).ok_or("TOOL_FAILED: the song is missing")?["id"];
+        edits.push(json!({"type": "trimClip", "clipId": id, "startUs": at, "durationUs": long}));
+        let fade = if i + 1 == rounds.len() { music::fade(*long) } else { 0 };
+        edits.push(json!({"type": "updateClip", "clipId": id, "normalize": true, "volume": mix.volume,
+            "duckDb": mix.duck_db, "fadeOutUs": fade}));
+    }
+    engine.call("apply_edits", json!({"run_id": run, "request_id": "song-sound", "edits": edits})).map(|_| ())
+}
+
 /// Puts the photos over the video, one at a time, each from its word on.
 fn add_photos(engine: &mut Engine, run: &str, prepared: &Prepared, photos: &[Placed], place: Place) -> Result<()> {
     let mut photos: Vec<&Placed> = photos.iter().filter(|p| p.word < prepared.words.len()).collect();
@@ -231,10 +325,8 @@ fn add_photos(engine: &mut Engine, run: &str, prepared: &Prepared, photos: &[Pla
     engine.call("apply_edits", json!({"run_id": run, "request_id": "photos", "edits": edits}))?;
     // The same photo twice is one asset, so its clips are looked up by asset, not one by one.
     let state = engine.call("get_state", json!({}))?;
-    let clips =
-        state["tracks"].as_array().into_iter().flatten().flat_map(|t| t["clips"].as_array().into_iter().flatten());
     let mut edits = Vec::new();
-    for clip in clips.filter(|clip| added.contains(&clip["content"]["assetId"])) {
+    for clip in clips(&state).filter(|clip| added.contains(&clip["content"]["assetId"])) {
         let id = &clip["id"];
         edits.push(json!({"type": "updateClip", "clipId": id,
             "shape": {"radius": 0.05, "borderWidth": 0, "borderColor": "#ffffff", "shadow": 0}}));
@@ -400,12 +492,20 @@ pub fn find_faces(job: &Job, prepared: &Prepared, progress: Progress) -> Result<
     }
 }
 
-/// Adds the captions, the title and the photos and writes the finished video. Returns where it is.
+/// What the person added to a video.
+#[derive(Clone, Copy, Default)]
+pub struct Extras<'a> {
+    pub fixes: Option<&'a BTreeMap<usize, String>>,
+    pub photos: &'a [Placed],
+    /// The file of the song.
+    pub song: Option<&'a Path>,
+}
+
+/// Adds the captions, the title, the photos and the song and writes the finished video. Returns where it is.
 pub fn finish(
     job: &Job,
     prepared: &Prepared,
-    fixes: &BTreeMap<usize, String>,
-    photos: &[Placed],
+    extras: Extras,
     title: &str,
     settings: &Settings,
     progress: Progress,
@@ -416,7 +516,7 @@ pub fn finish(
     files::can_save(&settings.folder)?;
     let faces = &prepared.faces;
     progress("Adding captions and title", 0.0);
-    let words = captions::corrected(&prepared.words, fixes);
+    let words = captions::corrected(&prepared.words, extras.fixes.unwrap_or(&BTreeMap::new()));
     let found = captions::split(&words, look::captions(settings.look), &settings.words, prepared.duration_us);
     let mut edits = Vec::new();
     let caption_y = look::caption_y(faces, settings.look, canvas);
@@ -458,10 +558,13 @@ pub fn finish(
         }
         engine.call("apply_edits", json!({"run_id": run, "request_id": "title", "edits": edits}))?;
     }
-    if !photos.is_empty() {
-        add_photos(&mut engine, &run, prepared, photos, &|spot, size| {
+    if !extras.photos.is_empty() {
+        add_photos(&mut engine, &run, prepared, extras.photos, &|spot, size| {
             look::photo_or(spot, size, title_look.as_ref(), caption_y, settings.look, canvas)
         })?;
+    }
+    if let Some(song) = extras.song {
+        add_song(&mut engine, &run, prepared, song)?;
     }
     end(&mut engine, &run)?;
     engine.close();

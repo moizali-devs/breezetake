@@ -9,10 +9,12 @@ pub mod errors;
 pub mod files;
 pub mod look;
 pub mod models;
+pub mod music;
 pub mod photos;
 pub mod preview;
 pub mod queue;
 pub mod settings;
+pub mod songs;
 pub mod stages;
 pub mod update;
 

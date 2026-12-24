@@ -126,6 +126,16 @@ rose() { # <x> <y> on the screen
   [[ "$r$g$b" =~ ^[0-9]+$ ]] && [ "$r" -gt 200 ] && [ "$g" -gt 110 ] && [ "$g" -lt 215 ] && [ $((r - g)) -gt 20 ] && [ $((g - b)) -gt -10 ]
 }
 if rose 497 392 && ! rose 381 312 && ! rose 420 383; then pass "the photo is in the video where it was dragged, and smaller"; else fail "the place of the dragged photo"; fi
+# A song of one's own: a sound file dropped on the chosen video is under it from then on, and it can be made again.
+say -o "$work/My song.aiff" "This stands in for a song. It only has to be longer than five seconds, so it goes on for a while, and then it ends."
+before=$(ls "$work/drop/finished" | wc -l)
+if hand drag 330 300 "$work/My song.aiff"; then pass "a sound file was dropped on the video"; else fail "dropping a song"; fi
+sleep 8; shot 9-song-dropped
+check "the app keeps its own copy of the song" bash -c "ls '$work'/drop/songs/own/*.m4a"
+rm "$work/My song.aiff"
+hand click -150 -37
+if finished "$work/drop" $((before + 1)) 1200; then pass "the video was made again with the song, original deleted"; else fail "video with a song"; fi
+sleep 2; shot 9-with-song
 # Command and Backspace: in the title they delete the text; elsewhere they remove the video, whose photo goes 12 s later.
 has_photo() { ls "$work"/drop/cache/jobs/*-photos/*.heic >/dev/null 2>&1; }
 hand click -150 94; hand key 0 0; hand key 11 0; sleep 1; shot 9-title-typed

@@ -326,6 +326,49 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 #photo-hint { margin-top: 7px; }
 .photo-target #stage #phone, .photo-target #photo-part .photo-add { box-shadow: 0 0 0 4px var(--accent-ink), 0 18px 50px #00000038; }
 
+.song-target #stage #phone, .song-target #song-part .photo-add, .song-target #own-song { box-shadow: 0 0 0 4px var(--accent-ink), 0 18px 50px #00000038; }
+
+/* The song of the video, and the list to choose it from */
+.tune { display: flex; align-items: center; gap: 10px; padding: 7px 7px 7px 10px; border-radius: 9px; background: var(--fill); }
+.tune > svg { color: var(--accent-ink); }
+.tune b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tune .button { height: 24px; padding: 0 10px; font-size: 12px; }
+.tune .off, .tunes .off { position: static; flex: none; width: 22px; height: 22px; background: none; box-shadow: none; color: var(--soft); }
+.tune .off:hover, .tunes .off:hover { background: var(--fill-hover); color: var(--ink); }
+.tune .off svg, .tunes .off svg { width: 12px; height: 12px; color: inherit; }
+#song-note { margin-top: 7px; }
+#listing { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.over { flex: none; padding: 2px 20px 12px; border-bottom: 1px solid var(--line); }
+#own-song { height: 38px; }
+.moods { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.moods button { padding: 3px 10px; border-radius: 12px; background: var(--fill); font-size: 12px; font-weight: 500; }
+.moods button:hover { background: var(--fill-hover); }
+.moods button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+.tunes { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px 12px; }
+.tunes h3 { margin: 10px 10px 4px; }
+.tunes h3:first-child { margin-top: 2px; }
+.tunes ul { list-style: none; padding: 0; }
+.tunes li { display: flex; align-items: center; border-radius: 9px; padding-right: 6px; }
+.tunes li:hover { background: var(--fill); }
+.tunes li.on { background: var(--accent-wash); }
+.sings { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 9px; text-align: left; outline-offset: -3px; }
+.sings .sign { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-content: center; color: var(--soft); background: var(--fill); }
+.sings .sign svg { width: 14px; height: 14px; }
+.on .sings .sign { background: var(--accent); color: var(--on-accent); }
+.sings .sign .ring { width: 22px; height: 22px; }
+.sings .ring circle { fill: none; stroke: var(--fill-hover); stroke-width: 2.2; }
+.sings .ring circle + circle { stroke: var(--accent-ink); stroke-dasharray: 100; stroke-dashoffset: 100; transform: rotate(-90deg); transform-origin: center; }
+.on .sings .ring circle + circle { stroke: var(--on-accent); }
+.sings .lines { flex: 1; min-width: 0; }
+.sings b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.on .sings b { font-weight: 600; }
+.sings small { display: block; font-size: 11px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sings small.bad { color: var(--bad); white-space: normal; }
+.sings small:empty { display: none; }
+.sings time { font-size: 11px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.sings[aria-disabled=true] b, .sings[aria-disabled=true] .sign { opacity: .5; }
+.sings[aria-disabled=true] small { white-space: normal; }
+
 /* While it is being made */
 #work-title { font-size: 19px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 #steps { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; }

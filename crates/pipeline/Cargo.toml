@@ -1,6 +1,6 @@
 [package]
 name = "breezetake-pipeline"
-version = "0.5.0"
+version = "0.6.0"
 edition.workspace = true
 license.workspace = true
 description = "What Breezetake does to a video, from the dropped file to the finished one"
@@ -8,3 +8,5 @@ description = "What Breezetake does to a video, from the dropped file to the fin
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# As in the engine, which checks its downloads with it too.
+sha2 = "0.11.0"

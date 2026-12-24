@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::look::{self, Canvas, Face, Spot};
+use crate::music::Music;
 use crate::settings::{Look, Settings};
 use crate::stages::Prepared;
 use crate::{captions, photos};
@@ -55,6 +56,8 @@ pub struct Preview {
     /// The real captions, in the time of the cut video, once the words are known.
     pub lines: Vec<Line>,
     pub photos: Vec<Photo>,
+    /// The song under it, when it has one.
+    pub music: Option<Music>,
 }
 
 /// A photo with its word: its id, that word, how long it stays, its size in pixels and where it was dragged.
@@ -133,6 +136,7 @@ pub fn preview(
         },
         lines,
         photos,
+        music: None,
     }
 }
 

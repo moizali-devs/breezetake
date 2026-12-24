@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "breezetake"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "breezetake-pipeline",
@@ -472,6 +472,8 @@ dependencies = [
  "nuzky-analysis",
  "nuzky-mcp",
  "nuzky-vision",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -483,10 +485,11 @@ dependencies = [
 
 [[package]]
 name = "breezetake-pipeline"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2 0.11.0",
 ]
 
 [[package]]

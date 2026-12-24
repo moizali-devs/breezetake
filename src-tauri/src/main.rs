@@ -3,10 +3,12 @@
 //! to the window's pipeline (`crates/pipeline/src/engine.rs`), and with `fetch-models` it downloads the models.
 #[cfg(feature = "engine")]
 mod engine;
+mod songs;
 mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use breezetake_pipeline::engine::EngineConfig;
@@ -14,6 +16,7 @@ use breezetake_pipeline::look::Spot;
 use breezetake_pipeline::preview::Preview;
 use breezetake_pipeline::queue::{PhotoStatus, Queue, Status, Unfinished, View};
 use breezetake_pipeline::settings::Settings;
+use breezetake_pipeline::songs::{AUDIO, Rows, Songs, is_audio};
 use breezetake_pipeline::{errors, files, photos};
 use serde_json::{Value, json};
 use tauri::{
@@ -29,6 +32,8 @@ struct App {
     queue: Queue,
     settings: Mutex<Settings>,
     settings_file: PathBuf,
+    /// The list of songs is open, so a video that is dropped is there for its sound.
+    choosing: AtomicBool,
 }
 
 impl App {
@@ -118,6 +123,62 @@ fn pick_photos(handle: AppHandle, id: u64) {
     });
 }
 
+#[tauri::command(async)]
+fn songs(app: State<App>) -> Rows {
+    app.queue.songs()
+}
+
+/// Asks GitHub for the newest list of songs.
+#[tauri::command]
+fn check_songs(app: State<App>) {
+    app.queue.check_songs();
+}
+
+#[tauri::command]
+fn choosing_song(app: State<App>, open: bool) {
+    app.choosing.store(open, Ordering::Relaxed);
+}
+
+#[tauri::command(async)]
+fn choose_song(app: State<App>, id: u64, song: String) {
+    app.queue.choose_song(id, &song);
+}
+
+#[tauri::command(async)]
+fn add_song(app: State<App>, id: u64, path: PathBuf) {
+    app.queue.add_song(id, path);
+}
+
+#[tauri::command]
+fn pick_song(handle: AppHandle, id: u64) {
+    let picked = handle.clone();
+    let kinds: Vec<&str> = AUDIO.into_iter().chain(VIDEOS).collect();
+    let dialog = handle.dialog().file().add_filter("Songs and videos", &kinds).set_title("Choose a song");
+    dialog.pick_file(move |file| {
+        if let Some(path) = file.and_then(|file| file.into_path().ok()) {
+            picked.state::<App>().queue.add_song(id, path);
+        }
+    });
+}
+
+#[tauri::command(async)]
+fn remove_song(app: State<App>, id: u64) {
+    app.queue.remove_song(id);
+}
+
+/// Takes one of the person's own songs off the list.
+#[tauri::command(async)]
+fn forget_song(app: State<App>, song: String) {
+    app.queue.forget_song(&song);
+}
+
+/// The file of a video's song, for the page to play.
+#[tauri::command(async)]
+fn song_file(handle: AppHandle, app: State<App>, id: u64) -> Option<PathBuf> {
+    let file = app.queue.song_file(id)?;
+    handle.asset_protocol_scope().allow_file(&file).ok().map(|()| file)
+}
+
 #[tauri::command]
 fn set_title(app: State<App>, id: u64, title: String) {
     app.queue.set_title(id, title);
@@ -126,13 +187,17 @@ fn set_title(app: State<App>, id: u64, title: String) {
 /// Starts one video or every one that is ready, unless finished videos cannot be saved: then it says why. Not on the
 /// window's own thread, because a folder on a network can take a while to answer.
 #[tauri::command(async)]
-fn start(app: State<App>, updates: State<Updates>, id: Option<u64>) -> Result<(), String> {
+fn start(app: State<App>, updates: State<Updates>, id: Option<u64>, no_song: Option<bool>) -> Result<(), String> {
     if updates.installing() {
         return Err("Breezetake is being updated. It opens again in a moment.".to_owned());
     }
     let settings = app.options();
     files::can_save(&settings.folder).map_err(|error| errors::plain(&error))?;
-    app.queue.start(id, &settings);
+    match id {
+        // Its song could not be had, and the person wants the video all the same.
+        Some(id) if no_song == Some(true) => app.queue.start_without_song(id, &settings),
+        _ => app.queue.start(id, &settings),
+    }
     Ok(())
 }
 
@@ -228,15 +293,28 @@ fn reveal(handle: AppHandle, app: State<App>, id: u64) -> bool {
 #[derive(Clone, serde::Serialize)]
 struct Dragged {
     photos: Vec<PathBuf>,
+    /// A sound file, or a video while the list of songs is open.
+    song: Option<PathBuf>,
     videos: bool,
     at: (f64, f64),
 }
 
 impl Dragged {
     fn new(window: &Window, paths: &[PathBuf], position: &PhysicalPosition<f64>) -> Self {
-        let photos: Vec<_> = paths.iter().filter(|path| photos::is_photo(path)).cloned().collect();
-        Self { videos: photos.len() < paths.len(), photos, at: spot(window, position) }
+        let choosing = window.state::<App>().choosing.load(Ordering::Relaxed);
+        let song = |path: &&PathBuf| is_audio(path) || (choosing && !photos::is_photo(path));
+        Self {
+            photos: paths.iter().filter(|path| photos::is_photo(path)).cloned().collect(),
+            song: paths.iter().find(song).cloned(),
+            videos: !choosing && paths.iter().any(|path| is_video(path)),
+            at: spot(window, position),
+        }
     }
+}
+
+/// Everything that is no photo and no sound is taken for a video; the engine says whether it is one.
+fn is_video(path: &Path) -> bool {
+    !photos::is_photo(path) && !is_audio(path)
 }
 
 /// The place on the page. macOS gives it in points already, whatever the type says; Windows in pixels.
@@ -392,14 +470,20 @@ fn main() {
                 settings.folder = videos.join("Breezetake");
             }
             let handle = tauri.handle().clone();
-            let queue = Queue::new(engine_config(data.join("engine")), cache.join("jobs"), move || {
+            let songs = Songs::new(data.join("songs"), Box::new(songs::get));
+            let queue = Queue::new(engine_config(data.join("engine")), cache.join("jobs"), songs, move || {
                 let _ = handle.emit("changed", ());
             });
             // Videos named on the command line are added like dropped ones.
             let named = std::env::args_os().skip(1).map(PathBuf::from).filter(|path| path.is_file());
             let (photos, videos): (Vec<_>, Vec<_>) = named.partition(|path| photos::is_photo(path));
             queue.add(videos);
-            tauri.manage(App { queue, settings: Mutex::new(settings), settings_file });
+            tauri.manage(App {
+                queue,
+                settings: Mutex::new(settings),
+                settings_file,
+                choosing: AtomicBool::new(false),
+            });
             #[cfg(target_os = "macos")]
             {
                 tauri.set_menu(menus(tauri.handle())?)?;
@@ -429,12 +513,15 @@ fn main() {
             WindowEvent::DragDrop(DragDropEvent::Leave) => drop(window.emit("dragging", ())),
             WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
                 let dragged = Dragged::new(window, paths, position);
-                let videos: Vec<_> = paths.iter().filter(|path| !photos::is_photo(path)).cloned().collect();
                 let _ = window.emit("dragging", ());
-                if !videos.is_empty() {
+                if dragged.videos {
+                    let videos = paths.iter().filter(|path| is_video(path)).cloned().collect();
                     window.state::<App>().add(window.app_handle(), videos);
                 }
                 // Which card they fell on is for the page to say.
+                if dragged.song.is_some() {
+                    let _ = window.emit("song-dropped", dragged.clone());
+                }
                 if !dragged.photos.is_empty() {
                     let _ = window.emit("photos-dropped", dragged);
                 }
@@ -464,6 +551,15 @@ fn main() {
             place_photo,
             move_photo,
             pick_photos,
+            songs,
+            check_songs,
+            choosing_song,
+            choose_song,
+            add_song,
+            pick_song,
+            remove_song,
+            forget_song,
+            song_file,
             start,
             cancel,
             remove,

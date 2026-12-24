@@ -9,7 +9,7 @@
   <a href="LICENSE"><img alt="GPL 3.0 or later" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-ffcd5c"></a>
 </p>
 
-Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, writes the captions, puts your title at the top and pops up your photos on the words you choose. The new video keeps the size and frame rate of the original (up to 60 fps). Made by Moiz for a creator friend who wanted his videos edited without learning an editor.
+Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, writes the captions, puts your title at the top, pops up your photos on the words you choose and puts a song under your voice. The new video keeps the size and frame rate of the original (up to 60 fps). Made by Moiz for a creator friend who wanted his videos edited without learning an editor.
 
 > **Built on [Nuzky](https://github.com/nuzkyapp/nuzky).** The video engine that does the decoding, speech recognition, cutting, drawing and export is Nuzky's work, by Tomáš Mach and contributors, under the GPL. Breezetake adds a one-button app around it. [Who made what](#who-made-what) has the details. The Nuzky project does not make or support this app.
 
@@ -26,6 +26,7 @@ Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, w
 | **Writes the captions** | English speech, in TikTok Sans, centred, low on the picture but above the app's own text and clear of its buttons. Three looks: Classic, Quiet and Box. |
 | **Places the title** | Centred near the top, broken into even lines, and moved up when it would cover a face. It stays on or fades after 5 seconds. |
 | **Pops up photos** | Drop photos on a video, then click the word where each one appears. Drag them to another place or pull a corner to resize them, or leave that to the app. JPG, PNG with transparency, HEIC and WebP. |
+| **Adds music** | Pick a song by mood, or use your own. It plays quietly under the voice, in the preview too, repeats when the video is longer and fades out at the end. |
 | **Keeps the quality** | Same width, height and frame rate, encoded at the engine's highest quality setting. |
 | **Shows it first** | The preview plays your video with the title, captions and photos where they will be, and skips the pauses once they are found. Change something after it is done and you see that too. |
 | **Lets you fix words** | Click a word to correct it or hide it. A list of names gets spelled your way. Corrections stay when you make the video again. |
@@ -56,6 +57,8 @@ It never changes your original videos and photos.
 
 **With photos,** drop them on the video before or after step 2. Once the pauses are cut, what you said shows beside the video. Click a word for each photo and see it there, choose how long it stays (3 seconds unless you change it), drag it on the video if you want it somewhere else, then press **Finish the video**. A video without photos never stops for this.
 
+**With music,** press **Add song** and click one. It downloads once and plays with your video; click another to compare. **Use my own song** takes a sound file or a video, and so does dropping a sound file on the window. Every video has its own song. A new one starts with the last song you used, and says so; after the small x it starts without.
+
 On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, `⌘⌫` takes a video off the list, with Undo, and the space bar plays. With a photo on the video chosen, the arrows move it, `+` and `-` resize it and `0` puts it back.
 
 <details>
@@ -71,6 +74,18 @@ On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `
 
 </details>
 
+<details>
+<summary><b>The rules for music</b></summary>
+
+- The song is set about 14 dB below your voice, however loud the recording is, and comes up a little where you do not speak. There is no volume to set.
+- It starts with the video, begins again when it ends, and fades out over the last 2.5 seconds. It never changes how long the video is.
+- Changing the song of a finished video needs **Make again**, as a new photo does.
+- Downloaded songs work without internet. The app keeps its own copy of your songs, so moving the original changes nothing.
+- A video is never made without its song silently. When the song cannot be had, the app stops and asks.
+- The songs on the list are free for any use. For your own songs, that is up to you.
+
+</details>
+
 ## Install it on a Mac
 
 You need a Mac with an Apple chip (M1 or newer), **macOS 15 or newer** and about 3 GB of free space. Intel Macs do not work.
@@ -81,7 +96,7 @@ You need a Mac with an Apple chip (M1 or newer), **macOS 15 or newer** and about
 
 You do this once. The Mac asks because the app is signed without a paid Apple developer account and is not notarized by Apple. If you would rather not trust a download, [build it yourself](#build-it).
 
-The first start downloads about 1.3 GB of speech recognition files. After that the app works offline.
+The first start downloads about 1.3 GB of speech recognition files. After that the app works offline, except for songs you have not used yet.
 
 ## Updates
 
@@ -117,7 +132,7 @@ The window decides nothing about video. It starts the engine as a separate proce
 
 ## Tested
 
-What was measured for version 0.5.0, on real phone clips and on made-up ones. Rows that name an older version were measured then and not again:
+What was measured for version 0.6.0, on real phone clips and on made-up ones. Rows that name an older version were measured then and not again:
 
 | | |
 |---|---|
@@ -126,6 +141,7 @@ What was measured for version 0.5.0, on real phone clips and on made-up ones. Ro
 | **Sound and picture** | Sound offset 0 ms, picture within one frame, checked at 21 cuts (0.1.0) |
 | **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card (0.2.0) |
 | **Same as before** | (0.4.0; the engine and the layout did not change since) Two exports with five photos that nobody dragged match 0.3.1 byte for byte. Five without photos, with all three looks and both cut styles, matched 0.2.0 and 0.3.0 (0.3.1) |
+| **Music** | Under one 37 second clip the songs were 14 dB (two test tones and a real song) and 16 dB (a very soft song) below the voice. Length and picture stayed exactly the same. Without a song, exports of two clips match 0.5.0 byte for byte. Checked in the window on Windows: changing songs while others still download, two videos with different songs, own songs from MP3 with a cover, WAV, FLAC, OGG, AIFF, M4A and a video, no internet, damaged and missing files. Not yet tried on a Mac (0.6.0) |
 | **Dragged photos** | (0.4.0) Tall, wide and see-through photos, dragged and resized with the mouse on an upright and a landscape video: in the export every edge was within 1 pixel of its planned place, and within 3 of what the window showed, on a 1080p picture |
 | **Preview** | Once the pauses are cut, title and captions sit within 4 pixels of the export on a 1080 wide picture: the three clips in all three looks, four moments each (0.3.1) |
 | **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC (0.3.1) |
@@ -169,10 +185,11 @@ The disk image, the source archive and a list of every bundled library land in `
 
 ## Privacy
 
-Videos and photos stay on your computer. There is no account, no tracking and no upload. The app goes online for two things:
+Videos and photos stay on your computer. There is no account, no tracking and no upload. The app goes online for three things:
 
 - **The speech recognition files**, downloaded from Hugging Face and GitHub at the first start.
 - **Updates.** Each time it opens, and when you click **Check for updates**, it reads [one small file](https://github.com/moizali-devs/breezetake/releases/latest/download/latest.json) on GitHub that names the newest version. As with any website, GitHub sees your internet address. The app sends no version, name, number or anything about your videos. It downloads the update only after you click **Update now**.
+- **Songs.** When you open the list of songs it reads [the newest list](https://github.com/moizali-devs/breezetake/releases/download/songs-1/songs.json) on GitHub, and it downloads a song when you click it. GitHub sees which file is asked for, and your internet address. Your own songs never leave your computer.
 
 Without internet everything else works.
 

@@ -16,6 +16,16 @@ pub fn plain(error: &str) -> String {
         "The speech tools are not on this computer yet. Connect to the internet, then press Try again."
     } else if has(&["No space left", "not enough space", "os error 28", "os error 112", "DISK_FULL"]) {
         "This computer is out of space. Free up some room, then press Try again."
+    } else if has(&["SONG_GONE"]) {
+        "The song for this video is gone. Choose it again or pick another one, or make the video without music."
+    } else if has(&["SONG_FAILED"]) {
+        "The song for this video did not download, so the video was not made. Check your internet connection, then press Try again. Or make it without music."
+    } else if has(&["SONG_SILENT"]) {
+        "There is no sound in this file. Choose another one."
+    } else if has(&["SONG_SHORT"]) {
+        "This sound is shorter than 5 seconds. Choose a longer one."
+    } else if has(&["SONG_UNREADABLE"]) {
+        "I cannot read the sound of this file. MP3, M4A and WAV files work, and so do videos."
     } else if has(&["NOT_A_PHOTO"]) {
         "I cannot read this photo. Save it as a JPG or PNG and add it again. JPG, PNG, HEIC and WebP work."
     } else if has(&["PHOTO_GONE"]) {
@@ -48,6 +58,9 @@ mod tests {
             ("NOT_A_PHOTO: NOT_A_VIDEO: x", "cannot read this photo"),
             ("OUTPUT_FOLDER: The system cannot find the path specified. (os error 3)", "Save to"),
             ("FILE_GONE: ENGINE_STOPPED: writing: os error 5)", "is gone"),
+            ("SONG_FAILED: OFFLINE: x", "without music"),
+            ("SONG_FAILED: No space left on device (os error 28)", "out of space"),
+            ("SONG_UNREADABLE: NOT_A_VIDEO: x", "sound of this file"),
             ("anything else", "original video is safe"),
         ] {
             let text = plain(error);

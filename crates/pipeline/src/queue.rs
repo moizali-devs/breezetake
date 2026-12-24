@@ -9,11 +9,13 @@ use serde::Serialize;
 
 use crate::engine::{CANCELLED, EngineConfig};
 use crate::look::{Canvas, Face, Spot};
+use crate::music::Music;
 use crate::photos::{self, Anchor, Placed};
 use crate::preview::{self, Preview};
 use crate::settings::Settings;
 use crate::settings::{Cuts, Look};
-use crate::stages::{self, Clip, Job, Prepared};
+use crate::songs::{self, Begin, Rows, Song, Songs};
+use crate::stages::{self, Clip, Extras, Job, Prepared, Study};
 use crate::{Word, errors, files, models};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -78,6 +80,14 @@ pub struct Card {
     /// The loudness and the face were looked at, for a closer preview.
     pub studied: bool,
     pub photos: Vec<PhotoCard>,
+    /// The song under it.
+    pub song: Option<Song>,
+    /// It is the song of the video before, which nobody chose for this one.
+    pub song_before: bool,
+    /// The song that takes its place as soon as it has arrived, and how much of it has.
+    pub song_coming: Option<(String, f32)>,
+    /// Why the song that was chosen is not there.
+    pub song_error: Option<String>,
     /// The changed words by number, empty for one to leave out. They stay when the video is stopped or made again.
     pub fixes: BTreeMap<usize, String>,
     /// How many changes from before fit no word any more. They are not used.
@@ -92,6 +102,8 @@ pub struct Card {
     pub recut: bool,
     /// It failed because of the folder finished videos go to.
     pub bad_folder: bool,
+    /// It failed because of its song.
+    pub bad_song: bool,
 }
 
 /// What the window does not need to know about a photo.
@@ -113,7 +125,11 @@ struct Entry {
     /// Nobody has studied it yet; false also when that failed.
     study: bool,
     sound: Vec<f32>,
+    /// How loud the original is, for the song to stay under it.
+    voice: Option<f64>,
     faces: Vec<Face>,
+    /// The song that was clicked last and is still on its way.
+    wants: Option<Song>,
     prepared: Option<Prepared>,
     /// The changed words, each with the place it belongs to.
     fixes: Vec<(Anchor, String)>,
@@ -147,6 +163,7 @@ struct Recipe {
     cuts: Cuts,
     names: Vec<String>,
     photos: Vec<(u64, Option<usize>, u32, Option<Spot>)>,
+    song: Option<String>,
     fixes: BTreeMap<usize, String>,
 }
 
@@ -168,7 +185,16 @@ impl Entry {
             names: settings.words.clone(),
             photos: photos.map(|photo| (photo.id, photo.word, photo.seconds, photo.spot)).collect(),
             fixes: self.card.fixes.clone(),
+            song: self.card.song.as_ref().map(|song| song.id.clone()),
         }
+    }
+
+    /// Gives it a song, or none. One that is on its way does not come any more.
+    fn sing(&mut self, song: Option<Song>) {
+        self.card.song = song;
+        self.card.song_before = false;
+        self.card.song_error = None;
+        self.wants = None;
     }
 
     /// Waits for its turn with these options. What the person corrected and placed stays, as does the last finished
@@ -177,6 +203,11 @@ impl Entry {
         self.card.status = Status::Waiting;
         self.card.error = None;
         self.card.bad_folder = false;
+        self.card.bad_song = false;
+        // Who starts a video while its song is on its way wants it with that song.
+        if let Some(song) = self.wants.take() {
+            self.sing(Some(song));
+        }
         self.card.cut_us = None;
         self.card.kept.clear();
         self.card.progress = 0.0;
@@ -269,7 +300,9 @@ struct Shared {
     state: Mutex<State>,
     wake: Condvar,
     notify: Notify,
-    /// Stops the model download when the app closes.
+    songs: Songs,
+    checking_songs: AtomicBool,
+    /// Stops all downloads when the app closes.
     stop_setup: Arc<AtomicBool>,
 }
 
@@ -328,6 +361,37 @@ impl Shared {
         self.work.join(format!("{}-{id}-photos", std::process::id()))
     }
 
+    fn entry<T>(&self, id: u64, ask: impl FnOnce(&Entry) -> T) -> Option<T> {
+        self.lock().entries.iter().find(|e| e.card.id == id).map(ask)
+    }
+
+    /// Getting a song is over: whoever still wants it has it now, or the reason why not.
+    fn song_done(&self, song: &Song, went: crate::Result<()>) {
+        let error = went.err().filter(|error| error != CANCELLED).map(|error| {
+            self.log(&format!("{}: {error}", song.title));
+            song_error(&error)
+        });
+        self.songs.done(song, error.clone());
+        let mut taken = false;
+        for entry in &mut self.lock().entries {
+            if entry.wants.as_ref().is_some_and(|wanted| wanted.id == song.id) {
+                match &error {
+                    None => entry.sing(Some(song.clone())),
+                    Some(error) => {
+                        entry.wants = None;
+                        entry.card.song_error = Some(error.clone());
+                    }
+                }
+                taken |= error.is_none();
+            }
+        }
+        if taken {
+            self.songs.remember(Some(&song.id));
+        }
+        self.wake.notify_all();
+        (self.notify)();
+    }
+
     /// The engine's own words, for whoever helps with a problem.
     fn log(&self, error: &str) {
         use std::io::Write;
@@ -339,7 +403,7 @@ impl Shared {
 }
 
 impl Queue {
-    pub fn new(engine: EngineConfig, work: PathBuf, notify: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(engine: EngineConfig, work: PathBuf, songs: Songs, notify: impl Fn() + Send + Sync + 'static) -> Self {
         let _ = std::fs::create_dir_all(&work);
         let alone = std::fs::File::create(work.join("open.lock")).ok().filter(|lock| lock.try_lock().is_ok());
         if alone.is_some() {
@@ -359,6 +423,8 @@ impl Queue {
             }),
             wake: Condvar::new(),
             notify: Box::new(notify),
+            songs,
+            checking_songs: AtomicBool::new(false),
             stop_setup: Arc::default(),
         });
         let (opener, worker, student) = (shared.clone(), shared.clone(), shared.clone());
@@ -378,7 +444,9 @@ impl Queue {
         let card = |entry: &Entry| {
             let now = entry.recipe(settings);
             let made = entry.made.as_ref().filter(|_| entry.card.status == Status::Done).map(|made| &made.recipe);
+            let coming = |song: &Song| (song.title.clone(), self.shared.songs.coming(&song.id).unwrap_or_default());
             Card {
+                song_coming: entry.wants.as_ref().map(coming),
                 drawing: entry.drawing(),
                 changed: made.is_some_and(|made| *made != now),
                 recut: made.is_some_and(|made| made.cuts != now.cuts || made.names != now.names),
@@ -407,6 +475,7 @@ impl Queue {
     /// Adds dropped files. One that is already here and not finished yet is not added twice; those are returned.
     pub fn add(&self, paths: Vec<PathBuf>) -> Vec<u64> {
         let mut here = Vec::new();
+        let song = self.shared.songs.last();
         for source in paths {
             let mut state = self.shared.lock();
             let same = |e: &&Entry| !e.gone && e.source == source && e.card.status != Status::Done;
@@ -430,6 +499,10 @@ impl Queue {
                     kept: Vec::new(),
                     studied: false,
                     photos: Vec::new(),
+                    song_before: song.is_some(),
+                    song: song.clone(),
+                    song_coming: None,
+                    song_error: None,
                     fixes: BTreeMap::new(),
                     lost: 0,
                     drawing: false,
@@ -437,6 +510,7 @@ impl Queue {
                     changed: false,
                     recut: false,
                     bad_folder: false,
+                    bad_song: false,
                 },
                 photos: HashMap::new(),
                 source,
@@ -444,7 +518,9 @@ impl Queue {
                 cancel: Arc::default(),
                 study: true,
                 sound: Vec::new(),
+                voice: None,
                 faces: Vec::new(),
+                wants: None,
                 prepared: None,
                 fixes: Vec::new(),
                 asks: false,
@@ -543,6 +619,142 @@ impl Queue {
                 Some(spot) => card.spot = spot.inside(size, canvas).or(card.spot),
             }
         });
+    }
+
+    pub fn songs(&self) -> Rows {
+        self.shared.songs.rows()
+    }
+
+    /// Looks for a newer list of songs, one check at a time. It takes as long as the internet does, so it has a thread.
+    pub fn check_songs(&self) {
+        if self.shared.checking_songs.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            shared.songs.check(&shared.stop_setup);
+            shared.checking_songs.store(false, Ordering::Relaxed);
+            (shared.notify)();
+        });
+    }
+
+    /// Puts a song under a video, at once when it is on this computer and otherwise as soon as it has arrived, unless
+    /// something else is chosen until then.
+    pub fn choose_song(&self, id: u64, song: &str) {
+        let of_video = self.shared.entry(id, |entry| entry.card.song.clone()).flatten();
+        let Some(song) = self.shared.songs.find(song).or(of_video.filter(|known| known.id == song)) else { return };
+        let begin = self.want_song(id, &song);
+        if begin == Some(Begin::Yours) {
+            let shared = self.shared.clone();
+            std::thread::spawn(move || {
+                let went = shared.songs.download(&song, &shared.stop_setup, &mut || (shared.notify)());
+                shared.song_done(&song, went);
+            });
+        }
+    }
+
+    /// Notes that the video wants this song and says who gets it. None when it is too late for the video.
+    fn want_song(&self, id: u64, song: &Song) -> Option<Begin> {
+        let mut begin = None;
+        self.shared.change(id, |entry| {
+            if entry.drawing() || entry.card.status == Status::Unusable {
+                return;
+            }
+            // Asked while the videos are held, so a song that arrives at this moment finds this one waiting.
+            let found = self.shared.songs.begin(song);
+            begin = Some(found);
+            entry.card.song_error = None;
+            if found == Begin::Here {
+                entry.sing(Some(song.clone()));
+            } else {
+                entry.wants = Some(song.clone());
+            }
+        });
+        if begin == Some(Begin::Here) {
+            self.shared.songs.remember(Some(&song.id));
+        }
+        begin
+    }
+
+    /// Makes a song of the person's own file and puts it under the video. The app works with its own copy.
+    pub fn add_song(&self, id: u64, original: PathBuf) {
+        let from = songs::mark(&original);
+        if let Some(song) = self.shared.songs.known(&from) {
+            self.want_song(id, &song);
+            return;
+        }
+        let mut song = self.shared.songs.new_own(&original);
+        if self.want_song(id, &song) != Some(Begin::Yours) {
+            return;
+        }
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let folder = shared.work.join(format!("{}-{}-song", std::process::id(), song.id));
+            let cancel = shared.stop_setup.clone();
+            let job = Job { engine: shared.engine.clone(), source: original, folder, cancel };
+            let went = stages::take_sound(&job, &shared.songs.path(&song));
+            let _ = std::fs::remove_dir_all(&job.folder);
+            let went = went.map(|seconds| {
+                song.seconds = seconds;
+                shared.songs.keep_own(&song, from);
+                // A video that was started in the meantime has it already, without its length.
+                for entry in &mut shared.lock().entries {
+                    if entry.card.song.as_ref().is_some_and(|known| known.id == song.id) {
+                        entry.card.song = Some(song.clone());
+                    }
+                }
+            });
+            shared.song_done(&song, went);
+        });
+    }
+
+    /// Takes the music away from a video. The next new one starts without music as well.
+    pub fn remove_song(&self, id: u64) {
+        let mut done = false;
+        self.shared.change(id, |entry| {
+            if !entry.drawing() {
+                entry.sing(None);
+                done = true;
+            }
+        });
+        if done {
+            self.shared.songs.remember(None);
+        }
+    }
+
+    /// Takes one of the person's own songs off the list. Videos that have it keep it.
+    pub fn forget_song(&self, song: &str) {
+        let has = |entry: &Entry| [&entry.card.song, &entry.wants].into_iter().flatten().any(|one| one.id == song);
+        let used = self.shared.lock().entries.iter().any(has);
+        self.shared.songs.remove_own(song, used);
+        (self.shared.notify)();
+    }
+
+    /// The file of a video's song, for the preview to play. One that is gone is downloaded again, once.
+    pub fn song_file(&self, id: u64) -> Option<PathBuf> {
+        let (song, tried) = self.shared.entry(id, |entry| {
+            let tried = entry.card.song_error.is_some() || entry.wants.is_some();
+            Some((entry.card.song.clone()?, tried))
+        })??;
+        if self.shared.songs.here(&song) {
+            return Some(self.shared.songs.path(&song));
+        }
+        if !tried && song.own() {
+            self.shared.change(id, |entry| entry.card.song_error = Some(song_error("SONG_GONE")));
+        } else if !tried {
+            self.choose_song(id, &song.id);
+        }
+        None
+    }
+
+    /// Starts a video without its song, after that could not be had. The next new video still starts with it.
+    pub fn start_without_song(&self, id: u64, settings: &Settings) {
+        self.shared.change(id, |entry| {
+            if entry.card.status == Status::Failed {
+                entry.sing(None);
+            }
+        });
+        self.start(Some(id), settings);
     }
 
     /// Changes a word in the captions, to nothing for one to leave out; `None` gives it back as it was heard. Only
@@ -680,7 +892,10 @@ impl Queue {
         let words = entry.prepared.as_ref().map(|prepared| (prepared, &entry.card.fixes));
         // Those of the cut video are the ones the finished video goes by.
         let faces = entry.prepared.as_ref().filter(|p| !p.faces.is_empty()).map_or(&entry.faces, |p| &p.faces);
-        Some(preview::preview(canvas, &entry.card.title, settings, faces, words, &wanted))
+        let mut shown = preview::preview(canvas, &entry.card.title, settings, faces, words, &wanted);
+        let long = entry.prepared.as_ref().map_or(clip.duration_us, |prepared| prepared.duration_us);
+        shown.music = entry.card.song.as_ref().map(|song| Music::new(song.duration_us(), long, entry.voice));
+        Some(shown)
     }
 
     pub fn output(&self, id: u64) -> Option<PathBuf> {
@@ -718,6 +933,18 @@ impl Queue {
         if self.alone.is_some() {
             clear(&self.shared.work);
         }
+    }
+}
+
+/// What the window says about a song that did not come.
+fn song_error(error: &str) -> String {
+    let full = ["os error 28", "os error 112", "No space left"].iter().any(|part| error.contains(part));
+    if error.starts_with("SONG_FAILED") && !full {
+        "This song did not download. Try again.".into()
+    } else if error.starts_with("SONG_GONE") {
+        "This song is gone. Pick another one, or choose your file again.".into()
+    } else {
+        errors::plain(error)
     }
 }
 
@@ -843,9 +1070,10 @@ fn study_all(shared: &Shared) {
         let studied = stages::study(&job);
         let _ = std::fs::remove_dir_all(&job.folder);
         // Without it the preview puts the text at its usual place.
-        if let Ok((sound, faces)) = studied {
+        if let Ok(Study { sound, voice, faces }) = studied {
             shared.change(id, |entry| {
                 entry.sound = sound;
+                entry.voice = voice;
                 entry.faces = faces;
                 entry.card.studied = true;
             });
@@ -973,6 +1201,8 @@ fn work(shared: &Shared, id: u64, job: &Job, prepared: Option<Prepared>, setting
         });
     };
     let result = (|| {
+        // Before the long work: a song that cannot be had is better known now.
+        song_ready(shared, id, job)?;
         let prepared = match prepared {
             Some(prepared) => prepared,
             None => {
@@ -1001,7 +1231,9 @@ fn work(shared: &Shared, id: u64, job: &Job, prepared: Option<Prepared>, setting
             (e.card.title.clone(), placed(e), Made { recipe: e.recipe(settings), prepared: prepared.clone() })
         });
         let (title, photos, made) = chosen.ok_or(CANCELLED)?;
-        let output = stages::finish(job, &prepared, &made.recipe.fixes, &photos, &title, settings, &mut progress)?;
+        let song = song_ready(shared, id, job)?;
+        let extras = Extras { fixes: Some(&made.recipe.fixes), photos: &photos, song: song.as_deref() };
+        let output = stages::finish(job, &prepared, extras, &title, settings, &mut progress)?;
         Ok(Some((output, made)))
     })();
     // Whatever the engine says, that is why.
@@ -1038,6 +1270,7 @@ fn work(shared: &Shared, id: u64, job: &Job, prepared: Option<Prepared>, setting
             Err(error) => {
                 entry.card.status = Status::Failed;
                 entry.card.bad_folder = error.starts_with("OUTPUT_FOLDER");
+                entry.card.bad_song = error.starts_with("SONG_");
                 entry.card.error = Some(errors::plain(&error));
             }
         }
@@ -1053,6 +1286,21 @@ fn work(shared: &Shared, id: u64, job: &Job, prepared: Option<Prepared>, setting
     if !shared.lock().entries.iter().any(|e| e.card.id == id && e.card.status == Status::Checking) {
         let _ = std::fs::remove_dir_all(&job.folder);
     }
+}
+
+/// The file of the song of a video that is being made, downloaded again when it is gone. A video never loses its music
+/// silently: without the file this is an error.
+fn song_ready(shared: &Shared, id: u64, job: &Job) -> crate::Result<Option<PathBuf>> {
+    let Some(song) = shared.entry(id, |entry| entry.card.song.clone()).flatten() else { return Ok(None) };
+    if !shared.songs.here(&song) {
+        shared.change(id, |entry| {
+            if !entry.cancel.load(Ordering::Relaxed) {
+                entry.card.stage = "Getting your song".into();
+            }
+        });
+    }
+    let file = shared.songs.ready(&song, &job.cancel)?;
+    Ok(Some(file))
 }
 
 /// The photos that have a word, for the finished video.
@@ -1081,7 +1329,14 @@ mod tests {
 
     /// A queue without its threads, with one video that is ready.
     fn queue() -> Queue {
-        let work = std::env::temp_dir().join(format!("breezetake-queue-{}", std::process::id()));
+        queue_with(songs::test::good())
+    }
+
+    fn queue_with(get: Box<songs::Get>) -> Queue {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let name = format!("queue{}", COUNT.fetch_add(1, Ordering::Relaxed));
+        let work = songs::test::folder(&name).with_extension("work");
+        std::fs::create_dir_all(&work).unwrap();
         let shared = Shared {
             engine: EngineConfig { exe: PathBuf::new(), data: PathBuf::new(), fetches: false, env: Vec::new() },
             work,
@@ -1092,6 +1347,8 @@ mod tests {
             }),
             wake: Condvar::new(),
             notify: Box::new(|| {}),
+            songs: songs::test::songs(&name, &["one", "two"], get),
+            checking_songs: AtomicBool::new(false),
             stop_setup: Arc::default(),
         };
         let queue = Queue { shared: Arc::new(shared), next: AtomicU64::new(1), alone: None };
@@ -1290,5 +1547,146 @@ mod tests {
         queue.hide(1);
         forget(&queue.shared, 1);
         assert!(!queue.restore(1) && queue.shared.lock().entries.is_empty());
+    }
+
+    /// Waits until no song is on its way.
+    fn arrived(queue: &Queue) {
+        for _ in 0..500 {
+            if queue.songs().songs.iter().all(|row| queue.shared.songs.coming(row.id()).is_none())
+                && queue.shared.lock().entries.iter().all(|entry| entry.wants.is_none())
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("a song is still on its way");
+    }
+
+    fn tune(queue: &Queue, at: usize) -> Option<String> {
+        queue.view(&Settings::default()).cards[at].song.as_ref().map(|song| song.id.clone())
+    }
+
+    #[test]
+    fn the_last_song_that_was_clicked_wins() {
+        // "one" arrives only after "two".
+        let two = Arc::new(AtomicBool::new(false));
+        let seen = two.clone();
+        let queue = queue_with(Box::new(move |url, stop, take| {
+            while url.ends_with("one.m4a") && !seen.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            songs::test::good()(url, stop, take)
+        }));
+        let settings = Settings::default();
+        queue.choose_song(1, "one");
+        queue.choose_song(1, "two");
+        assert_eq!(card(&queue, &settings).song_coming.unwrap().0, "Song two");
+        while queue.shared.songs.coming("two").is_some() || tune(&queue, 0).is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        two.store(true, Ordering::Relaxed);
+        arrived(&queue);
+        assert_eq!((tune(&queue, 0), queue.songs().recent), (Some("two".into()), vec!["two".to_owned()]));
+        // Both are here now. The first one is chosen at once, and taken away again.
+        queue.choose_song(1, "one");
+        assert_eq!(tune(&queue, 0).as_deref(), Some("one"));
+        queue.remove_song(1);
+        assert_eq!(tune(&queue, 0), None);
+    }
+
+    #[test]
+    fn a_song_that_does_not_come_changes_nothing() {
+        let queue = queue_with(Box::new(|url, stop, take| {
+            if url.ends_with("two.m4a") { Err("OFFLINE: no".into()) } else { songs::test::good()(url, stop, take) }
+        }));
+        let settings = Settings::default();
+        queue.choose_song(1, "one");
+        arrived(&queue);
+        queue.choose_song(1, "two");
+        arrived(&queue);
+        let now = card(&queue, &settings);
+        assert_eq!(now.song_error.as_deref(), Some("This song did not download. Try again."));
+        assert_eq!((now.song.unwrap().id.as_str(), queue.songs().online), ("one", Some(false)));
+        // What was never on the list is not a song.
+        queue.choose_song(1, "../three");
+        assert_eq!(tune(&queue, 0).as_deref(), Some("one"));
+        // Started while it is on its way, the video wants it all the same, and says so when it does not come.
+        let two = queue.shared.songs.find("two").unwrap();
+        queue.shared.change(1, |entry| entry.wants = Some(two));
+        queue.start(Some(1), &settings);
+        assert_eq!(tune(&queue, 0).as_deref(), Some("two"));
+        let job = queue.shared.job(&queue.shared.lock().entries[0], "video");
+        assert!(song_ready(&queue.shared, 1, &job).unwrap_err().starts_with("SONG_FAILED"));
+        queue.shared.change(1, |entry| entry.card.status = Status::Failed);
+        queue.start_without_song(1, &settings);
+        assert_eq!((tune(&queue, 0), card(&queue, &settings).status), (None, Status::Waiting));
+        assert_eq!(song_ready(&queue.shared, 1, &job), Ok(None));
+    }
+
+    #[test]
+    fn every_video_has_its_own_song_and_a_new_one_starts_with_the_last() {
+        let (queue, settings) = (queue(), Settings::default());
+        assert_eq!(tune(&queue, 0), None);
+        queue.choose_song(1, "one");
+        arrived(&queue);
+        queue.add(vec!["b.mov".into()]);
+        let id = queue.view(&settings).cards[1].id;
+        assert!(queue.view(&settings).cards[1].song_before && !card(&queue, &settings).song_before);
+        queue.shared.change(id, |entry| entry.card.status = Status::Ready);
+        queue.choose_song(id, "two");
+        arrived(&queue);
+        assert_eq!((tune(&queue, 0).as_deref(), tune(&queue, 1).as_deref()), (Some("one"), Some("two")));
+        // Without music from here on, until a song is chosen again.
+        queue.remove_song(id);
+        queue.add(vec!["c.mov".into()]);
+        assert_eq!((tune(&queue, 0).as_deref(), tune(&queue, 2)), (Some("one"), None));
+    }
+
+    #[test]
+    fn another_song_makes_a_finished_video_different() {
+        let (queue, settings) = (queue(), Settings::default());
+        queue.choose_song(1, "one");
+        arrived(&queue);
+        check(&queue, S / 2);
+        finish(&queue, &settings);
+        let changed = || card(&queue, &settings).changed;
+        assert!(!changed());
+        queue.choose_song(1, "two");
+        arrived(&queue);
+        assert!(changed() && !card(&queue, &settings).recut);
+        queue.choose_song(1, "one");
+        assert!(!changed());
+        queue.remove_song(1);
+        assert!(changed());
+        // While a video is drawn its song stays.
+        queue.choose_song(1, "one");
+        queue.start(Some(1), &settings);
+        check(&queue, S / 2);
+        queue.words_checked(1);
+        queue.choose_song(1, "two");
+        queue.remove_song(1);
+        assert_eq!(tune(&queue, 0).as_deref(), Some("one"));
+        assert_eq!(queue.preview(1, &settings), None, "it was never looked at");
+        queue.shared.change(1, |entry| {
+            entry.card.clip = Some(Clip { width: 1080, height: 1920, duration_us: 9 * S, ..Clip::default() });
+        });
+        assert_eq!(queue.preview(1, &settings).unwrap().music, Some(Music::new(20_500_000, 3 * S + S / 2, None)));
+    }
+
+    #[test]
+    fn a_song_that_was_deleted_is_downloaded_again() {
+        let queue = queue();
+        queue.choose_song(1, "one");
+        arrived(&queue);
+        let file = queue.song_file(1).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(queue.song_file(1), None);
+        arrived(&queue);
+        assert_eq!(queue.song_file(1), Some(file));
+        // One of the person's own cannot come back.
+        let own = queue.shared.songs.new_own(Path::new("mine.mp3"));
+        queue.shared.change(1, |entry| entry.sing(Some(own)));
+        assert_eq!(queue.song_file(1), None);
+        assert!(card(&queue, &Settings::default()).song_error.unwrap().contains("gone"));
     }
 }

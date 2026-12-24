@@ -2,6 +2,14 @@
 
 Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha.
 
+## 0.6.0, 25 December 2026
+
+- Add a song. Pick one from a list sorted by mood and hear it with your video at once.
+- Every video has its own song. A new video starts with the last one you used.
+- Use my own song takes any sound file, or the sound of a video.
+- The song stays quiet under your voice, repeats when the video is longer, and fades out at the end.
+- Without a song nothing changes: test exports match 0.5.0 byte for byte.
+
 ## 0.5.0, 24 December 2026
 
 - Breezetake updates itself. Click Check for updates at the bottom of the window.

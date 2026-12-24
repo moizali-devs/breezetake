@@ -1,0 +1,1530 @@
+{
+ "version": 1,
+ "songs": [
+  {
+   "id": "go-to-the-picnic",
+   "title": "Go to the Picnic",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 185.8,
+   "file": "go-to-the-picnic.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/go-to-the-picnic.m4a",
+   "bytes": 3882020,
+   "sha256": "016fdfa50c7e3948672cbe4b49c5f08a8de597d4a9a945c3b7b65da5625822e9",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/positive-attitude/"
+  },
+  {
+   "id": "hug-convoy",
+   "title": "Hug Convoy",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 198.2,
+   "file": "hug-convoy.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/hug-convoy.m4a",
+   "bytes": 4112432,
+   "sha256": "723f4176dd21e66951e3da6c7be7948a397def8f6adb33f2c000c2154b82eca4",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/positive-attitude/"
+  },
+  {
+   "id": "love-train",
+   "title": "Love Train",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy",
+    "funny"
+   ],
+   "seconds": 120.3,
+   "file": "love-train.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/love-train.m4a",
+   "bytes": 2474934,
+   "sha256": "16ea073c97efbf1a815ab4b64128e1fb5c3782a4587d3c70802965ee86a047c0",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/positive-attitude/"
+  },
+  {
+   "id": "sweet-sun",
+   "title": "Sweet Sun",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 118.8,
+   "file": "sweet-sun.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/sweet-sun.m4a",
+   "bytes": 2518389,
+   "sha256": "890bdf551bf8012d9197d0ccc80007df68cf4cdc740707e046d24edc3cd2be5c",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/positive-attitude/"
+  },
+  {
+   "id": "ice-cream-with-you",
+   "title": "Ice Cream With You",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 166.8,
+   "file": "ice-cream-with-you.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ice-cream-with-you.m4a",
+   "bytes": 3489487,
+   "sha256": "13bc3625e63bbf4b21c2a7bfcd381528e83a223484ed629f0ae8c4834e23b56f",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/positive-attitude/"
+  },
+  {
+   "id": "street-of-love",
+   "title": "Street of Love",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 163.6,
+   "file": "street-of-love.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/street-of-love.m4a",
+   "bytes": 3405046,
+   "sha256": "fa2941e279c43975b31e31e8442bd716fc396c8763c6283a7383ebb1e639e589",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/positive-attitude/"
+  },
+  {
+   "id": "yippee",
+   "title": "Yippee!",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 127.3,
+   "file": "yippee.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/yippee.m4a",
+   "bytes": 2724346,
+   "sha256": "4ebc75baf8a1ad04879d345ba004410e486d4367a08495f11d162f6b49d65b20",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/positive-attitude/"
+  },
+  {
+   "id": "slice-of-life",
+   "title": "Slice of Life",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 146.8,
+   "file": "slice-of-life.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/slice-of-life.m4a",
+   "bytes": 3073934,
+   "sha256": "5fef031222ee41e489e3358a03060be4e3c497c5de92ec17de41cf2e976dc4f3",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/build-your-own-audio-adventure/"
+  },
+  {
+   "id": "happy-in-my-bleep-bloop",
+   "title": "Happy in My Bleep Bloop",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy",
+    "calm"
+   ],
+   "seconds": 172.8,
+   "file": "happy-in-my-bleep-bloop.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/happy-in-my-bleep-bloop.m4a",
+   "bytes": 3536764,
+   "sha256": "adafe03eb097e117fdb30e2e68d9d46434ff8300f19c14a279b402f570dde506",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/bleeps-and-bloops/"
+  },
+  {
+   "id": "shopping-list",
+   "title": "Shopping List",
+   "artist": "Komiku",
+   "moods": [
+    "happy",
+    "funny"
+   ],
+   "seconds": 88.9,
+   "file": "shopping-list.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/shopping-list.m4a",
+   "bytes": 1883700,
+   "sha256": "6c62807e6c8f5ab5dfba92d141b13b24597f84c63d6c6e5eadbd72a88494be09",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ultra-person-vol3/"
+  },
+  {
+   "id": "town",
+   "title": "Town",
+   "artist": "Monplaisir",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 102.0,
+   "file": "town.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/town.m4a",
+   "bytes": 2124336,
+   "sha256": "44e05a678a4d65cb6b4a30c0bbcd8ca232556ca816667bfa59af6d9ceeb0b73b",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/nend-io-soundtrack/"
+  },
+  {
+   "id": "a-happy-mandolin",
+   "title": "A Happy Mandolin",
+   "artist": "Komiku",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 139.9,
+   "file": "a-happy-mandolin.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/a-happy-mandolin.m4a",
+   "bytes": 2808060,
+   "sha256": "4c64ab1f7278d1e8e5097c6251810f07e66d56303b31a6fef6344477589f19c6",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/animal-summer-music-camp/"
+  },
+  {
+   "id": "happy-to-live-this-adventure-with-you",
+   "title": "Happy to Live This Adventure With You",
+   "artist": "Komiku",
+   "moods": [
+    "happy",
+    "inspiring"
+   ],
+   "seconds": 147.7,
+   "file": "happy-to-live-this-adventure-with-you.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/happy-to-live-this-adventure-with-you.m4a",
+   "bytes": 3027016,
+   "sha256": "fc916daac056a0d908ffdb54efaf43c4c89cf95071728b90a07eb657265151bf",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/animal-summer-music-camp/"
+  },
+  {
+   "id": "action-happiness",
+   "title": "Action Happiness",
+   "artist": "Komiku",
+   "moods": [
+    "happy",
+    "hype"
+   ],
+   "seconds": 123.9,
+   "file": "action-happiness.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/action-happiness.m4a",
+   "bytes": 2552889,
+   "sha256": "cda7168fdea39e30cfed62bb1fce6e9c4d2973c56ac85bf6d5728e4fdf3ac53c",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-binge-watchers-score-2/"
+  },
+  {
+   "id": "champ-de-tournesol",
+   "title": "Champ de tournesol",
+   "artist": "Komiku",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 111.2,
+   "file": "champ-de-tournesol.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/champ-de-tournesol.m4a",
+   "bytes": 2268898,
+   "sha256": "06309e18755cb1b89c651d0c76885993459f1210f607fc3dad1875312151f841",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/time-for-adventure-vol-1/"
+  },
+  {
+   "id": "tonight-we-feast",
+   "title": "Tonight, We Feast!",
+   "artist": "Komiku",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 159.7,
+   "file": "tonight-we-feast.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/tonight-we-feast.m4a",
+   "bytes": 3360529,
+   "sha256": "71ac9163c51b5d62d458767341f41ea59b0192755305fd15b3aaccde87c8a09d",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-adventure-goes-on-vol-1/"
+  },
+  {
+   "id": "a-cute-song",
+   "title": "A Cute Song",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "happy"
+   ],
+   "seconds": 184.3,
+   "file": "a-cute-song.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/a-cute-song.m4a",
+   "bytes": 3823679,
+   "sha256": "3e723e43ff0597a012f97df8b3f44e1233b04ca80858041a1de277ceeb255870",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/game-music/"
+  },
+  {
+   "id": "sad-time",
+   "title": "Sad Time",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 46.4,
+   "file": "sad-time.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/sad-time.m4a",
+   "bytes": 942220,
+   "sha256": "275a0016af22b27b3127871b8230943b85ba5ba140defb098bd853dca554867a",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/game-jam-vol-1/"
+  },
+  {
+   "id": "sad-story",
+   "title": "Sad Story",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 60.7,
+   "file": "sad-story.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/sad-story.m4a",
+   "bytes": 1226482,
+   "sha256": "2fa102a33c69a893f8e01201d27a3f2f170972c73746ec922de13b360e9fd47c",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/build-your-own-audio-adventure/"
+  },
+  {
+   "id": "ambient-sad-love",
+   "title": "Ambient Sad Love",
+   "artist": "Komiku",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 144.0,
+   "file": "ambient-sad-love.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-sad-love.m4a",
+   "bytes": 2917688,
+   "sha256": "3c519864270321160d06b9464578ec306ff4d3be610b613d98cabe46e8555ca4",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-binge-watchers-score-2/"
+  },
+  {
+   "id": "ambient-sad-sunday",
+   "title": "Ambient Sad Sunday",
+   "artist": "Komiku",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 99.2,
+   "file": "ambient-sad-sunday.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-sad-sunday.m4a",
+   "bytes": 2041450,
+   "sha256": "2724d94e9a21c3f62b8fc2e3fafc5151741c1cf61a6ef152a0e0df646b84c011",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-binge-watchers-score-2/"
+  },
+  {
+   "id": "spleen-music",
+   "title": "Spleen Music",
+   "artist": "Komiku",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 100.1,
+   "file": "spleen-music.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/spleen-music.m4a",
+   "bytes": 2045608,
+   "sha256": "45de47a1ab5deaa2eb204aaf53f84c0e3bcb4bc27378d2d880587676689a3321",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/animal-summer-music-camp/"
+  },
+  {
+   "id": "the-main-reason-we-cry-so-much",
+   "title": "The Main Reason We Cry So Much",
+   "artist": "Komiku",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 186.3,
+   "file": "the-main-reason-we-cry-so-much.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/the-main-reason-we-cry-so-much.m4a",
+   "bytes": 3814303,
+   "sha256": "6d63bd2ea3b0ccf2bd6c186069ecaddc56af5ed504dd0f4dd96cf3dc15cc1183",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/a-tale-is-never-forgotten/"
+  },
+  {
+   "id": "crying-those-tears-ive-kept-so-long",
+   "title": "Crying Those Tears I've Kept So Long",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 116.6,
+   "file": "crying-those-tears-ive-kept-so-long.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/crying-those-tears-ive-kept-so-long.m4a",
+   "bytes": 2367611,
+   "sha256": "42b48ac592b7312f5a3d5d5e6e3b0b3c73fe7eb98daaec4c844895d8b7914a89",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/lofi-ambient-songs/"
+  },
+  {
+   "id": "this-pain-is-soft-but-here",
+   "title": "This Pain Is Soft but Here",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "sad",
+    "calm"
+   ],
+   "seconds": 115.2,
+   "file": "this-pain-is-soft-but-here.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/this-pain-is-soft-but-here.m4a",
+   "bytes": 2335721,
+   "sha256": "9c3673f02169bd67612de4918f2f6d66d2d99516aba7ec23b82587fbccee61c2",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/lofi-ambient-songs/"
+  },
+  {
+   "id": "shes-gone",
+   "title": "She's Gone",
+   "artist": "Monplaisir",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 56.3,
+   "file": "shes-gone.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/shes-gone.m4a",
+   "bytes": 1140315,
+   "sha256": "f2875fb78b7508231ae2129d5f2a17eb7b91dc4308b4f26cec2b611682182567",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/american-dreams-soundtrack/"
+  },
+  {
+   "id": "i-miss-you-but-i-need-to-move-forward",
+   "title": "I Miss You but I Need to Move Forward",
+   "artist": "Komiku",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 221.2,
+   "file": "i-miss-you-but-i-need-to-move-forward.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/i-miss-you-but-i-need-to-move-forward.m4a",
+   "bytes": 4494798,
+   "sha256": "d7b20e528ede2f69764b630beeabfd9ed4652240d0be568348de4948954bbf86",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-adventure-goes-on-vol-2/"
+  },
+  {
+   "id": "saxophone-is-sad-but-beautiful",
+   "title": "Saxophone Is Sad but Beautiful",
+   "artist": "Komiku",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 137.8,
+   "file": "saxophone-is-sad-but-beautiful.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/saxophone-is-sad-but-beautiful.m4a",
+   "bytes": 2802623,
+   "sha256": "d9a458cc79efa123edc70f2cbdcf2878e36760f1f3f504d4fd56826cb93ca614",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/animal-summer-music-camp/"
+  },
+  {
+   "id": "you-forgot-us",
+   "title": "You Forgot Us",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "sad"
+   ],
+   "seconds": 167.8,
+   "file": "you-forgot-us.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/you-forgot-us.m4a",
+   "bytes": 3476624,
+   "sha256": "4c7949f6f2fb6d38b5cb339586ba67d328fb354780ef53a36bdceeb043bb1568",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/lofi-ftw/"
+  },
+  {
+   "id": "softly",
+   "title": "Softly",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 230.0,
+   "file": "softly.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/softly.m4a",
+   "bytes": 4793972,
+   "sha256": "caf20ca0fd5695b6975bc4904620a56ff084cb8e41f21d972c903d3683f9ade0",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/melodies-with-a-beat/"
+  },
+  {
+   "id": "sweet-me",
+   "title": "Sweet Me",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 200.0,
+   "file": "sweet-me.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/sweet-me.m4a",
+   "bytes": 4123195,
+   "sha256": "0a8d0b2441cd68a5741eca53503310c82537ac2a2cbf3621d73364e479926db1",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/melodies-with-a-beat/"
+  },
+  {
+   "id": "resting-time",
+   "title": "Resting Time",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 210.0,
+   "file": "resting-time.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/resting-time.m4a",
+   "bytes": 4415876,
+   "sha256": "9bef7a592e335b7cff11f7db8000dd988781b39f80d29136487b0f4ef5ae20af",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/game-jam-vol-1/"
+  },
+  {
+   "id": "soft-as-a-dry-pillow",
+   "title": "Soft as a Dry Pillow",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 182.4,
+   "file": "soft-as-a-dry-pillow.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/soft-as-a-dry-pillow.m4a",
+   "bytes": 3716435,
+   "sha256": "064d44b7eaa6fc4fe58e97d8af4c7afd1005441bbb1e087b1b9e57f72710a254",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/chill-for-real/"
+  },
+  {
+   "id": "chill-out-theme",
+   "title": "Chill Out Theme",
+   "artist": "Komiku",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 183.7,
+   "file": "chill-out-theme.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/chill-out-theme.m4a",
+   "bytes": 3749926,
+   "sha256": "1d01bd95fc27ca26c971e88f4872e07e43bd603eda5a39207c97da6b18f319a2",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-2/"
+  },
+  {
+   "id": "mornings-chill",
+   "title": "Morning's Chill",
+   "artist": "Komiku",
+   "moods": [
+    "calm",
+    "happy"
+   ],
+   "seconds": 124.2,
+   "file": "mornings-chill.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/mornings-chill.m4a",
+   "bytes": 2517394,
+   "sha256": "3220bf6ed394a87fae15f8902bbe3939b5579d71963c472d74f2450513c5fb52",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-adventure-goes-on-vol-2/"
+  },
+  {
+   "id": "sweet-night-and-friends",
+   "title": "Sweet Night and Friends",
+   "artist": "Komiku",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 230.0,
+   "file": "sweet-night-and-friends.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/sweet-night-and-friends.m4a",
+   "bytes": 4685432,
+   "sha256": "36ec457321f297792f0d8b8cbacdd64e57dc853e4d71b2d839334a6411e99b7a",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-adventure-goes-on-vol-1/"
+  },
+  {
+   "id": "duet-guitar-to-chill",
+   "title": "Duet Guitar to Chill",
+   "artist": "Komiku",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 112.2,
+   "file": "duet-guitar-to-chill.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/duet-guitar-to-chill.m4a",
+   "bytes": 2287358,
+   "sha256": "701711c8a4af2fa68459b8852685c3408f533cb2970a1088f8b396bf4b7629b8",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/animal-summer-music-camp/"
+  },
+  {
+   "id": "sleepy-time-good-night",
+   "title": "Sleepy Time, Good Night!",
+   "artist": "Komiku",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 144.0,
+   "file": "sleepy-time-good-night.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/sleepy-time-good-night.m4a",
+   "bytes": 2949681,
+   "sha256": "af13559125cfccad2cefc5781e37c6773e5dfaae0506a9c7917e5a278dddab23",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/animal-summer-music-camp/"
+  },
+  {
+   "id": "a-moment-of-calm",
+   "title": "A Moment of Calm",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 116.4,
+   "file": "a-moment-of-calm.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/a-moment-of-calm.m4a",
+   "bytes": 2368468,
+   "sha256": "f849fc36631d41eafd998bce44215d5e7c2e5af0221d22ec1d8515849cdc398f",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ambient-work-for-movies-and-games-vol-2/"
+  },
+  {
+   "id": "chill-out-of-the-bloop",
+   "title": "Chill Out of the Bloop",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 80.0,
+   "file": "chill-out-of-the-bloop.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/chill-out-of-the-bloop.m4a",
+   "bytes": 1630632,
+   "sha256": "1001b96598d49ed0001661aecc9733a1c5aacca0db185c29cc419457e793f5e9",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/bleeps-and-bloops/"
+  },
+  {
+   "id": "stay-quiet",
+   "title": "Stay Quiet",
+   "artist": "Monplaisir",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 133.2,
+   "file": "stay-quiet.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/stay-quiet.m4a",
+   "bytes": 2692261,
+   "sha256": "5acadd75041c4a1aa32ff6f8766dcb227658b250ef96b483bc13172eb448a051",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/relaxing-ukulele/"
+  },
+  {
+   "id": "floating-temple",
+   "title": "Floating Temple",
+   "artist": "Monplaisir",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 164.7,
+   "file": "floating-temple.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/floating-temple.m4a",
+   "bytes": 3327873,
+   "sha256": "108a4ceecc6bcf3e53d7341cb8e20c37339f39790f3235e773bf2a525d27289f",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/relaxing-ukulele/"
+  },
+  {
+   "id": "need-to-find-peace-somewhere",
+   "title": "Need to Find Peace, Somewhere",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "calm",
+    "sad"
+   ],
+   "seconds": 157.4,
+   "file": "need-to-find-peace-somewhere.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/need-to-find-peace-somewhere.m4a",
+   "bytes": 3241387,
+   "sha256": "60582ff4415b3368703aa552a1075ae37cf01ed3c3b563758682644f75a3ff78",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/lofi-ftw/"
+  },
+  {
+   "id": "barque-sur-le-lac",
+   "title": "Barque sur le lac",
+   "artist": "Komiku",
+   "moods": [
+    "calm"
+   ],
+   "seconds": 199.4,
+   "file": "barque-sur-le-lac.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/barque-sur-le-lac.m4a",
+   "bytes": 4096642,
+   "sha256": "795ffb1aaafa0cada440bec6a588ba9f04b621184da4888ef1457a220ec5fe5b",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/time-for-adventure-vol-1/"
+  },
+  {
+   "id": "roller-fever",
+   "title": "Roller Fever",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 144.7,
+   "file": "roller-fever.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/roller-fever.m4a",
+   "bytes": 3022760,
+   "sha256": "b11f0b45f71c77b009e633f1e9ca8858bb7e4c3583f7fd655400e82c2b2c3a2b",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/roller-disco-dance-dance/"
+  },
+  {
+   "id": "dance-robot-activate",
+   "title": "Dance Robot Activate",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 155.1,
+   "file": "dance-robot-activate.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/dance-robot-activate.m4a",
+   "bytes": 3188381,
+   "sha256": "5ef65816c3cea6443a8c7cb41ff70e8bf09578758a692b09cce7536267abe8d1",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/roller-disco-dance-dance/"
+  },
+  {
+   "id": "im-on-fire",
+   "title": "I'm on Fire",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 183.6,
+   "file": "im-on-fire.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/im-on-fire.m4a",
+   "bytes": 3889840,
+   "sha256": "68e9bbde7b5ce1c5f0ca56b16a8d147b9e1413f6e1c081fd32b0b8a3717e7885",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/roller-disco-dance-dance/"
+  },
+  {
+   "id": "cant-stop-my-feet",
+   "title": "Can't Stop My Feet!",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 184.3,
+   "file": "cant-stop-my-feet.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/cant-stop-my-feet.m4a",
+   "bytes": 3876244,
+   "sha256": "a7d607507807a363d7d37f3d32b1698a95327d2949ca9cc2052d9db4fcbfc1a7",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/roller-disco-dance-dance/"
+  },
+  {
+   "id": "grab-a-partner",
+   "title": "Grab a Partner",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype",
+    "happy"
+   ],
+   "seconds": 190.0,
+   "file": "grab-a-partner.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/grab-a-partner.m4a",
+   "bytes": 3947678,
+   "sha256": "e8ad67a5d9ff9f561a00a6e1c7f274e13f7139fe3f0bbd12891ea56884979ae6",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/roller-disco-dance-dance/"
+  },
+  {
+   "id": "sweat-time",
+   "title": "Sweat Time!",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 125.2,
+   "file": "sweat-time.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/sweat-time.m4a",
+   "bytes": 2645328,
+   "sha256": "d91b9362dcb654ff74ec55c02dfe2b84bd3c0741b01f6ed9e1f52d13351d70c9",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/roller-disco-dance-dance/"
+  },
+  {
+   "id": "high-technologic-beat-explosion",
+   "title": "High Technologic Beat Explosion",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 221.4,
+   "file": "high-technologic-beat-explosion.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/high-technologic-beat-explosion.m4a",
+   "bytes": 4549452,
+   "sha256": "022305779c25b99377bb7cc1acbbd2cdfad3abec1bd49a50649db2236ea3bb6e",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/robot-dance/"
+  },
+  {
+   "id": "party-time",
+   "title": "Party Time",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 140.8,
+   "file": "party-time.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/party-time.m4a",
+   "bytes": 3046234,
+   "sha256": "ae24efaab8ea8b3ea37d95a1a0e3d1b6c420916cc175f1d129c68f67ef6bc23f",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/game-jam-vol-1/"
+  },
+  {
+   "id": "ready-for-action",
+   "title": "Ready for Action",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 60.6,
+   "file": "ready-for-action.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ready-for-action.m4a",
+   "bytes": 1264768,
+   "sha256": "65a7a836730a6650d5f41610e1f6419e7e8fb4373b26187c7eb9a472aad2ea1f",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/bleeps-and-bloops/"
+  },
+  {
+   "id": "rockn-roll-circuit",
+   "title": "Rock'n Roll Circuit",
+   "artist": "Komiku",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 92.2,
+   "file": "rockn-roll-circuit.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/rockn-roll-circuit.m4a",
+   "bytes": 1910000,
+   "sha256": "fe8133c7e0993576e8f0088a9be3f629f1e46c2885d422783872c56cd87048a6",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/incredible-kart-game/"
+  },
+  {
+   "id": "boss-fight-circuit",
+   "title": "Boss Fight Circuit",
+   "artist": "Komiku",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 207.6,
+   "file": "boss-fight-circuit.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/boss-fight-circuit.m4a",
+   "bytes": 4298233,
+   "sha256": "6f7064b8a9ca7afb518b61ceafe064db8784836de1eb55d1b065a49e5dab83dc",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/incredible-kart-game/"
+  },
+  {
+   "id": "turbo-rallye-level-3",
+   "title": "Turbo Rallye, Level 3",
+   "artist": "Monplaisir",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 96.0,
+   "file": "turbo-rallye-level-3.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/turbo-rallye-level-3.m4a",
+   "bytes": 2063457,
+   "sha256": "aab89ed5a952082df30cac4e402b6e47c6da2c6ad29abb40ac5cb0c566046302",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/turbo-rallye-clicker-4000-sountrack/"
+  },
+  {
+   "id": "run-on-the-expressway",
+   "title": "Run on the Expressway",
+   "artist": "Komiku",
+   "moods": [
+    "hype"
+   ],
+   "seconds": 130.1,
+   "file": "run-on-the-expressway.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/run-on-the-expressway.m4a",
+   "bytes": 2736568,
+   "sha256": "6e4c569c239027d55784d4ddd6f1004e827bb5547861db12bbdeead373ecc176",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ultra-person-vol1/"
+  },
+  {
+   "id": "lets-be-serious-a-second",
+   "title": "Let's Be Serious a Second",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "serious"
+   ],
+   "seconds": 163.1,
+   "file": "lets-be-serious-a-second.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/lets-be-serious-a-second.m4a",
+   "bytes": 3448941,
+   "sha256": "c46918c627d6c94d80c07def320459cb4e21cb94568b882b13b8d19169a10c31",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/instrumental-rb-beats-to-sing-or-rap-on/"
+  },
+  {
+   "id": "critical-thinking",
+   "title": "Critical Thinking",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "serious"
+   ],
+   "seconds": 84.1,
+   "file": "critical-thinking.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/critical-thinking.m4a",
+   "bytes": 1557804,
+   "sha256": "fd707042ca93aa2461c8112ee86d504e981f3b567844868dc55b6d213c01f239",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/bleeps-and-bloops/"
+  },
+  {
+   "id": "take-this-seriously",
+   "title": "Take This Seriously",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "serious"
+   ],
+   "seconds": 97.5,
+   "file": "take-this-seriously.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/take-this-seriously.m4a",
+   "bytes": 2029359,
+   "sha256": "d5b63a10d9ef72188f19035c693bfea7559570df02d5a8f458fba0cd327caad8",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/lofi-ftw/"
+  },
+  {
+   "id": "dramatic-time",
+   "title": "Dramatic Time",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "serious",
+    "sad"
+   ],
+   "seconds": 196.4,
+   "file": "dramatic-time.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/dramatic-time.m4a",
+   "bytes": 3986923,
+   "sha256": "3fc300614f299e109e49470d5da06451671c59503b75bfb6d7c2f463ae1022a0",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/game-jam-vol-1/"
+  },
+  {
+   "id": "facing-it",
+   "title": "Facing It",
+   "artist": "Komiku",
+   "moods": [
+    "serious"
+   ],
+   "seconds": 115.2,
+   "file": "facing-it.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/facing-it.m4a",
+   "bytes": 2336145,
+   "sha256": "9bf8e9b5dbcc30562f5e33202eeacbe8206838abf283bc848477c973afffdc6b",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/tale-on-the-late/"
+  },
+  {
+   "id": "action-discovery",
+   "title": "Action Discovery",
+   "artist": "Komiku",
+   "moods": [
+    "serious"
+   ],
+   "seconds": 99.4,
+   "file": "action-discovery.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/action-discovery.m4a",
+   "bytes": 2013130,
+   "sha256": "94e6df8044145ed0c664487951c200461d40148946dc49e48a409fa281658eb6",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-bingewatcher-score-1/"
+  },
+  {
+   "id": "ambient-inconvenient-truth",
+   "title": "Ambient Inconvenient Truth",
+   "artist": "Komiku",
+   "moods": [
+    "serious"
+   ],
+   "seconds": 165.8,
+   "file": "ambient-inconvenient-truth.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-inconvenient-truth.m4a",
+   "bytes": 3430462,
+   "sha256": "a47132cf22f9d9e24317635db228626868cb236a12ee2ca11155ba0c45cfb439",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-bingewatcher-score-1/"
+  },
+  {
+   "id": "ambient-trust",
+   "title": "Ambient Trust",
+   "artist": "Komiku",
+   "moods": [
+    "serious",
+    "calm"
+   ],
+   "seconds": 184.0,
+   "file": "ambient-trust.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-trust.m4a",
+   "bytes": 3728181,
+   "sha256": "85035615046a3683bb5be7ecb9a2f5c3d6a6716cce8ea824baf394072c584a2e",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-binge-watchers-score-2/"
+  },
+  {
+   "id": "ambient-sincerity",
+   "title": "Ambient Sincerity",
+   "artist": "Komiku",
+   "moods": [
+    "serious",
+    "calm"
+   ],
+   "seconds": 225.2,
+   "file": "ambient-sincerity.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-sincerity.m4a",
+   "bytes": 4565818,
+   "sha256": "4655504fe28b4bbae459a05728a1b939278ed0fa70b888868a8764dadeb36353",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-binge-watchers-score-2/"
+  },
+  {
+   "id": "we-need-a-detective",
+   "title": "We Need a Detective",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "serious"
+   ],
+   "seconds": 132.9,
+   "file": "we-need-a-detective.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/we-need-a-detective.m4a",
+   "bytes": 2691764,
+   "sha256": "e5ac2f945d43eb1c3dc91e8697547d7124e68fceabb9a89a8e5dd10eee2b2150",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/lofi-guitar-ambiences/"
+  },
+  {
+   "id": "earworm-happy-music",
+   "title": "Earworm Happy Music",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "funny",
+    "happy"
+   ],
+   "seconds": 54.9,
+   "file": "earworm-happy-music.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/earworm-happy-music.m4a",
+   "bytes": 1134432,
+   "sha256": "7863e6959191e930b5902d3dc3bb6de9f3860ed6667753df63b0a8815f786db9",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/build-your-own-audio-adventure/"
+  },
+  {
+   "id": "captain-glouglou-home",
+   "title": "Captain Glouglou: Home",
+   "artist": "Komiku",
+   "moods": [
+    "funny"
+   ],
+   "seconds": 66.0,
+   "file": "captain-glouglou-home.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/captain-glouglou-home.m4a",
+   "bytes": 1338038,
+   "sha256": "e617f8ae133cff8ec4646805f126a794773996dda16873ad961ca3e7ed916126",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/captain-glouglous-incredible-week-soundtrack/"
+  },
+  {
+   "id": "mushrooms",
+   "title": "Mushrooms",
+   "artist": "Komiku",
+   "moods": [
+    "funny"
+   ],
+   "seconds": 61.7,
+   "file": "mushrooms.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/mushrooms.m4a",
+   "bytes": 1246448,
+   "sha256": "491631184453cc2eef710839846f98d99ae9137c962a44d9c00766f8844cf7ba",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/captain-glouglous-incredible-week-soundtrack/"
+  },
+  {
+   "id": "school",
+   "title": "School",
+   "artist": "Komiku",
+   "moods": [
+    "funny"
+   ],
+   "seconds": 54.9,
+   "file": "school.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/school.m4a",
+   "bytes": 1131001,
+   "sha256": "d39af5e64c8940c7863860887deb399c59942c089616a6c759a9611b1d3114ce",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/captain-glouglous-incredible-week-soundtrack/"
+  },
+  {
+   "id": "kart-wheel-or-steering-wheel",
+   "title": "Kart Wheel or Steering Wheel?",
+   "artist": "Komiku",
+   "moods": [
+    "funny"
+   ],
+   "seconds": 59.1,
+   "file": "kart-wheel-or-steering-wheel.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/kart-wheel-or-steering-wheel.m4a",
+   "bytes": 1135837,
+   "sha256": "dc9eccdcc182a5ae1b91d05f7a56b3d6eb4cb38207c5bafe9ccd8bab4e6d66eb",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/incredible-kart-game/"
+  },
+  {
+   "id": "baseball-music",
+   "title": "Baseball Music",
+   "artist": "Komiku",
+   "moods": [
+    "funny"
+   ],
+   "seconds": 61.9,
+   "file": "baseball-music.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/baseball-music.m4a",
+   "bytes": 1255711,
+   "sha256": "c0b4fcbac021fab239ff660ae5de35b6561567e78aa378f16de39b9675770e8d",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/incredible-kart-game/"
+  },
+  {
+   "id": "cartoonish-waltz",
+   "title": "Cartoonish Waltz",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "funny"
+   ],
+   "seconds": 57.6,
+   "file": "cartoonish-waltz.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/cartoonish-waltz.m4a",
+   "bytes": 1189679,
+   "sha256": "da6b6e9acefa999044bc5981464241cb257bb6bface69d6f10cd8f65b9162537",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/game-music/"
+  },
+  {
+   "id": "casino",
+   "title": "Casino",
+   "artist": "Monplaisir",
+   "moods": [
+    "funny",
+    "hype"
+   ],
+   "seconds": 62.0,
+   "file": "casino.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/casino.m4a",
+   "bytes": 1258798,
+   "sha256": "0e544775e7b91d54a8d2f981a2ac393dffef96fe952dff9052d230f633df4cc7",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/nend-io-soundtrack/"
+  },
+  {
+   "id": "pixeled-waiting-room",
+   "title": "Pixeled Waiting Room",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "funny",
+    "calm"
+   ],
+   "seconds": 97.3,
+   "file": "pixeled-waiting-room.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/pixeled-waiting-room.m4a",
+   "bytes": 2031004,
+   "sha256": "51ce5b7decd7a3d5c197357db422eb1fb01284484a207251c59cfabcf71c63d5",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ambient-work-for-movies-and-games-vol%e2%80%8b-%e2%80%8b1/"
+  },
+  {
+   "id": "awkward-cute-dance",
+   "title": "Awkward Cute Dance",
+   "artist": "Komiku",
+   "moods": [
+    "funny"
+   ],
+   "seconds": 109.5,
+   "file": "awkward-cute-dance.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/awkward-cute-dance.m4a",
+   "bytes": 2244506,
+   "sha256": "659b964d4cdeda37b60e2e64b2193ca46ef347222af57f8c9b8bc81b03441f7a",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-adventure-goes-on-vol-2/"
+  },
+  {
+   "id": "victory",
+   "title": "Victory",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring"
+   ],
+   "seconds": 231.4,
+   "file": "victory.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/victory.m4a",
+   "bytes": 4704110,
+   "sha256": "39abac805cf0788cad61d4acb9a7b375ca27fb81e1597b7e23f8dcaa10dff36f",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-2/"
+  },
+  {
+   "id": "hope-and-love",
+   "title": "Hope and Love",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "inspiring",
+    "calm"
+   ],
+   "seconds": 230.0,
+   "file": "hope-and-love.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/hope-and-love.m4a",
+   "bytes": 4691811,
+   "sha256": "b41040fd32841555a37fd8fd776e52690242911f70e641bf5f32261d6c42d6fa",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/instrumental-rb-beats-to-sing-or-rap-on/"
+  },
+  {
+   "id": "ambient-hope",
+   "title": "Ambient Hope",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring"
+   ],
+   "seconds": 230.0,
+   "file": "ambient-hope.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-hope.m4a",
+   "bytes": 4648573,
+   "sha256": "5fb8646c37b7d85d1f4f8b412592c09f8db3eebed200fb09bdbbf9b9f64fa4b8",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-bingewatcher-score-1/"
+  },
+  {
+   "id": "wake-up-heroic-figure",
+   "title": "Wake Up, Heroic Figure",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring",
+    "calm"
+   ],
+   "seconds": 174.7,
+   "file": "wake-up-heroic-figure.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/wake-up-heroic-figure.m4a",
+   "bytes": 3522753,
+   "sha256": "592c6d3511167a719531a14dc11a5bd4bf6611945aa8bd57db02f9277e1dba52",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-4/"
+  },
+  {
+   "id": "i-need-a-heroic-figure",
+   "title": "I Need a Heroic Figure",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring"
+   ],
+   "seconds": 214.6,
+   "file": "i-need-a-heroic-figure.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/i-need-a-heroic-figure.m4a",
+   "bytes": 4345656,
+   "sha256": "fcb7478a5f09be91777056870d3262f556852bbbf8310969555ae18b88bc2be7",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-5/"
+  },
+  {
+   "id": "the-urge-of-moving-smile-on-the-faces",
+   "title": "The Urge of Moving, Smile on the Faces",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring",
+    "happy"
+   ],
+   "seconds": 230.0,
+   "file": "the-urge-of-moving-smile-on-the-faces.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/the-urge-of-moving-smile-on-the-faces.m4a",
+   "bytes": 4743073,
+   "sha256": "7ca246cf052bc7a6546c1321f6053c6b4d8f69ff8de4877093e8860ca9c4c31f",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-adventure-goes-on-vol-1/"
+  },
+  {
+   "id": "the-calling",
+   "title": "The Calling",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring"
+   ],
+   "seconds": 180.0,
+   "file": "the-calling.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/the-calling.m4a",
+   "bytes": 3662833,
+   "sha256": "ea9e8519fa1a70b0eec1cb80e46d219bf56f015a3e40dd23a401bba7a1159445",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-adventure-goes-on-vol-1/"
+  },
+  {
+   "id": "introduction-to-your-adventure",
+   "title": "Introduction to Your Adventure",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring"
+   ],
+   "seconds": 96.5,
+   "file": "introduction-to-your-adventure.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/introduction-to-your-adventure.m4a",
+   "bytes": 1990370,
+   "sha256": "939210a510901bde12777a09131042ebbe29e67b33771c90647773d06c2fef18",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ultra-person-vol1/"
+  },
+  {
+   "id": "it-feels-good-to-be-alive-too",
+   "title": "It Feels Good to Be Alive Too",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "inspiring",
+    "happy"
+   ],
+   "seconds": 215.3,
+   "file": "it-feels-good-to-be-alive-too.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/it-feels-good-to-be-alive-too.m4a",
+   "bytes": 4436415,
+   "sha256": "b0a35d776986112ba6e7cd1abd8085c749e0c1410c6915cc068758e3616305cd",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/robot-dance/"
+  },
+  {
+   "id": "adventure-story",
+   "title": "Adventure Story",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "inspiring"
+   ],
+   "seconds": 115.2,
+   "file": "adventure-story.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/adventure-story.m4a",
+   "bytes": 2360804,
+   "sha256": "4174332216e91d9d973051b143bd0a709d8c8c25393217407551fa1576c0aa02",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/build-your-own-audio-adventure/"
+  },
+  {
+   "id": "still-so-much-to-live",
+   "title": "Still So Much to Live!",
+   "artist": "Komiku",
+   "moods": [
+    "inspiring",
+    "happy"
+   ],
+   "seconds": 70.0,
+   "file": "still-so-much-to-live.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/still-so-much-to-live.m4a",
+   "bytes": 1449375,
+   "sha256": "519b63bf5504661e2fd3828c125283480bf829df1356eff733edd3763520c679",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/animal-summer-music-camp/"
+  },
+  {
+   "id": "horror",
+   "title": "Horror",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "dark"
+   ],
+   "seconds": 216.7,
+   "file": "horror.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/horror.m4a",
+   "bytes": 4427549,
+   "sha256": "161c77f11ee083897600feac1e3d7cc2d925b5573a2ea055d84b8ebe9be11753",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ambient-work-for-movies-and-games-vol-2/"
+  },
+  {
+   "id": "ambient-baddies",
+   "title": "Ambient Baddies",
+   "artist": "Komiku",
+   "moods": [
+    "dark"
+   ],
+   "seconds": 144.0,
+   "file": "ambient-baddies.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-baddies.m4a",
+   "bytes": 2943542,
+   "sha256": "82c2ff161d2ecd6072b6782286d1f791b036efdd973d8ecabf4b7d093065480e",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-binge-watchers-score-2/"
+  },
+  {
+   "id": "a-really-dark-alley",
+   "title": "A Really Dark Alley",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "dark"
+   ],
+   "seconds": 230.0,
+   "file": "a-really-dark-alley.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/a-really-dark-alley.m4a",
+   "bytes": 4664720,
+   "sha256": "7620f8b3b7cd77aeeb8829ba8f1a7985463f3c88bbcc561c9f503931cdaf0f0b",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/witchy-batty-spooky-halloween-in-september/"
+  },
+  {
+   "id": "ambient-evil",
+   "title": "Ambient Evil",
+   "artist": "Komiku",
+   "moods": [
+    "dark"
+   ],
+   "seconds": 84.8,
+   "file": "ambient-evil.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-evil.m4a",
+   "bytes": 1710379,
+   "sha256": "ef18c2eaea95c50c501abbb24e3faa1e5d7febddaa5f9f463235c2266e9a02b6",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-bingewatcher-score-1/"
+  },
+  {
+   "id": "ambient-anxiety",
+   "title": "Ambient Anxiety",
+   "artist": "Komiku",
+   "moods": [
+    "dark",
+    "serious"
+   ],
+   "seconds": 56.2,
+   "file": "ambient-anxiety.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ambient-anxiety.m4a",
+   "bytes": 1132147,
+   "sha256": "271723400cdc6b7b426d4d4aa4b7a4b15028fd97e8a67f500cf402da24ca14a7",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-bingewatcher-score-1/"
+  },
+  {
+   "id": "suspenseful-but-a-bit-dangerous",
+   "title": "Suspenseful but a Bit Dangerous",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "dark",
+    "hype"
+   ],
+   "seconds": 61.4,
+   "file": "suspenseful-but-a-bit-dangerous.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/suspenseful-but-a-bit-dangerous.m4a",
+   "bytes": 1275901,
+   "sha256": "6cb0a0ad765749fa4bee3cdac689a21c7169dd055a123f8aa2a6a5a915128d5b",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ambient-work-for-movies-and-games-vol%e2%80%8b-%e2%80%8b1/"
+  },
+  {
+   "id": "suspenseful-but-a-bit-mysterious",
+   "title": "Suspenseful but a Bit Mysterious",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "dark"
+   ],
+   "seconds": 62.4,
+   "file": "suspenseful-but-a-bit-mysterious.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/suspenseful-but-a-bit-mysterious.m4a",
+   "bytes": 1265069,
+   "sha256": "8f337665f14d7b35173047ee45b58ae38bf68825b2c9235d751fd124173fe564",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ambient-work-for-movies-and-games-vol%e2%80%8b-%e2%80%8b1/"
+  },
+  {
+   "id": "bad-guys-hq",
+   "title": "Bad Guys HQ",
+   "artist": "Komiku",
+   "moods": [
+    "dark"
+   ],
+   "seconds": 82.3,
+   "file": "bad-guys-hq.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/bad-guys-hq.m4a",
+   "bytes": 1671402,
+   "sha256": "fde3e99b2187cf0a39053e1b04e975b965f1ce041be561231ee828895711160a",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/the-girl-with-a-baseball-bat/"
+  },
+  {
+   "id": "tension",
+   "title": "Tension",
+   "artist": "Komiku",
+   "moods": [
+    "dark",
+    "serious"
+   ],
+   "seconds": 200.3,
+   "file": "tension.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/tension.m4a",
+   "bytes": 4173340,
+   "sha256": "50f2b8d3165588c25c2bf6b0db12aa310e3218128fd57acb967cd3754a28f1dd",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-2/"
+  },
+  {
+   "id": "the-evil-plan",
+   "title": "The Evil Plan",
+   "artist": "Komiku",
+   "moods": [
+    "dark",
+    "serious"
+   ],
+   "seconds": 106.0,
+   "file": "the-evil-plan.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/the-evil-plan.m4a",
+   "bytes": 2166158,
+   "sha256": "56e1d8d59403b01dedf31dee44b1301d6da0f709148fd899abc8b706d5c9b998",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/ultra-person-vol-4/"
+  },
+  {
+   "id": "hear-my-evil-plan",
+   "title": "Hear My Evil Plan",
+   "artist": "Komiku",
+   "moods": [
+    "dark",
+    "sad"
+   ],
+   "seconds": 99.0,
+   "file": "hear-my-evil-plan.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/hear-my-evil-plan.m4a",
+   "bytes": 2003176,
+   "sha256": "ab8c1c64d22cfa80e19b67805dd81c4b99a5a075b06ecb0b9d3fb584913a97df",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/its-time-for-adventure-vol-5/"
+  },
+  {
+   "id": "ghost-village",
+   "title": "Ghost Village",
+   "artist": "Loyalty Freak Music",
+   "moods": [
+    "dark"
+   ],
+   "seconds": 115.2,
+   "file": "ghost-village.m4a",
+   "url": "https://github.com/moizali-devs/breezetake/releases/download/songs-1/ghost-village.m4a",
+   "bytes": 2346500,
+   "sha256": "261c24c695d25072dce3666b6fac8fd3a0738bf4b05cef810ed6f0ecfd06beed",
+   "license": "CC0-1.0",
+   "source": "https://loyaltyfreakmusic.com/music/game-music/"
+  }
+ ]
+}
