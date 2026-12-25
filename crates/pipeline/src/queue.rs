@@ -372,14 +372,21 @@ impl Shared {
             song_error(&error)
         });
         self.songs.done(song, error.clone());
+        self.give(song, error.as_deref());
+    }
+
+    /// Gives a song that has arrived to every video that waits for it, or says why it did not come.
+    fn give(&self, song: &Song, error: Option<&str>) {
         let mut taken = false;
         for entry in &mut self.lock().entries {
-            if entry.wants.as_ref().is_some_and(|wanted| wanted.id == song.id) {
-                match &error {
+            // Somebody may be getting it again already. Then that one says how it went.
+            let waits = entry.wants.as_ref().is_some_and(|wanted| wanted.id == song.id);
+            if waits && self.songs.coming(&song.id).is_none() {
+                match error {
                     None => entry.sing(Some(song.clone())),
                     Some(error) => {
                         entry.wants = None;
-                        entry.card.song_error = Some(error.clone());
+                        entry.card.song_error = Some(error.to_owned());
                     }
                 }
                 taken |= error.is_none();
@@ -1299,8 +1306,11 @@ fn song_ready(shared: &Shared, id: u64, job: &Job) -> crate::Result<Option<PathB
             }
         });
     }
-    let file = shared.songs.ready(&song, &job.cancel)?;
-    Ok(Some(file))
+    let went = shared.songs.ready(&song, &job.cancel);
+    // Another video may have waited for this download.
+    let error = went.as_ref().err().map(|error| song_error(if error == CANCELLED { "SONG_FAILED" } else { error }));
+    shared.give(&song, error.as_deref());
+    went.map(Some)
 }
 
 /// The photos that have a word, for the finished video.
@@ -1621,6 +1631,40 @@ mod tests {
         queue.start_without_song(1, &settings);
         assert_eq!((tune(&queue, 0), card(&queue, &settings).status), (None, Status::Waiting));
         assert_eq!(song_ready(&queue.shared, 1, &job), Ok(None));
+    }
+
+    #[test]
+    fn who_clicks_a_song_that_is_being_downloaded_for_another_video_gets_it_too() {
+        for good in [true, false] {
+            let (asked, go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let (seen, wait) = (asked.clone(), go.clone());
+            let queue = queue_with(Box::new(move |url, stop, take| {
+                seen.store(true, Ordering::Relaxed);
+                while !wait.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if good { songs::test::good()(url, stop, take) } else { Err("OFFLINE: no".into()) }
+            }));
+            queue.add(vec!["b.mov".into()]);
+            let id = queue.view(&Settings::default()).cards[1].id;
+            queue.shared.change(id, |entry| entry.card.status = Status::Ready);
+            // The first video is being made, and its song had to be downloaded again.
+            let one = queue.shared.songs.find("one").unwrap();
+            queue.shared.change(1, |entry| entry.sing(Some(one)));
+            let job = queue.shared.job(&queue.shared.lock().entries[0], "video");
+            let shared = queue.shared.clone();
+            let work = std::thread::spawn(move || song_ready(&shared, 1, &job).is_ok());
+            while !asked.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            queue.choose_song(id, "one");
+            assert!(queue.view(&Settings::default()).cards[1].song_coming.is_some());
+            go.store(true, Ordering::Relaxed);
+            assert_eq!(work.join().unwrap(), good);
+            arrived(&queue);
+            let second = queue.view(&Settings::default()).cards.remove(1);
+            assert_eq!((second.song.is_some(), second.song_error.is_some()), (good, !good));
+        }
     }
 
     #[test]
