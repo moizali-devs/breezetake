@@ -3,27 +3,31 @@
 </p>
 
 <p align="center">
-  <img alt="macOS 15 or newer" src="https://img.shields.io/badge/macOS-15%20or%20newer-0b5e5a">
-  <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-M1%20or%20newer-0b5e5a">
-  <img alt="Runs offline after the first start" src="https://img.shields.io/badge/runs-on%20your%20Mac-0b5e5a">
+  <a href="https://github.com/moizali-devs/breezetake/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/badge/Download%20for%20Mac-0b5e5a?style=for-the-badge&logo=apple&logoColor=white" height="40"></a>
+  <br><sub>Free. For Macs with an Apple chip (M1 or newer) and macOS 15 or newer. <a href="#install-it-on-a-mac">How to install it</a></sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/moizali-devs/breezetake/releases/latest"><img alt="Newest version" src="https://img.shields.io/github/v/release/moizali-devs/breezetake?label=version&color=0b5e5a"></a>
+  <a href="#privacy"><img alt="Videos stay on your Mac" src="https://img.shields.io/badge/videos-stay%20on%20your%20Mac-0b5e5a"></a>
   <a href="LICENSE"><img alt="GPL 3.0 or later" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-ffcd5c"></a>
 </p>
 
 Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, writes the captions, puts your title at the top and pops up your photos on the words you choose. The new video keeps the size and frame rate of the original (up to 60 fps). Made by Moiz for a creator friend who wanted his videos edited without learning an editor.
-
-> **Built on [Nuzky](https://github.com/nuzkyapp/nuzky).** The video engine that does the decoding, speech recognition, cutting, drawing and export is Nuzky's work, by Tomáš Mach and contributors, under the GPL. Breezetake adds a one-button app around it. [Who made what](#who-made-what) has the details. The Nuzky project does not make or support this app.
 
 <p align="center">
   <img src="docs/images/before-after.gif" alt="The same moment before and after: the finished video has a title, captions and a photo that fades in on the word friends" width="600">
   <br><sub>Clip by Dianne Glavaš, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, edited. <a href="#who-made-what">Full credit</a></sub>
 </p>
 
+> **Built on [Nuzky](https://github.com/nuzkyapp/nuzky).** The video engine that does the decoding, speech recognition, cutting, drawing and export is Nuzky's work, by Tomáš Mach and contributors, under the GPL. Breezetake adds a one-button app around it. [Who made what](#who-made-what) has the details. The Nuzky project does not make or support this app.
+
 ## What it does
 
 | | |
 |---|---|
 | **Cuts the quiet parts** | *Natural* leaves a short breath, *Tight* leaves almost none. |
-| **Writes the captions** | English speech, in TikTok Sans, centred, low on the picture but above the app's own text and clear of its buttons. Three looks: Classic, Quiet and Box. |
+| **Writes the captions** | English speech, in TikTok Sans, centred, low on the picture but above TikTok's own text and clear of its buttons. Three looks: Classic, Quiet and Box. |
 | **Places the title** | Centred near the top, broken into even lines, and moved up when it would cover a face. It stays on or fades after 5 seconds. |
 | **Pops up photos** | Drop photos on a video, then click the word where each one appears. Drag them to another place or pull a corner to resize them, or leave that to the app. JPG, PNG with transparency, HEIC and WebP. |
 | **Keeps the quality** | Same width, height and frame rate, encoded at the engine's highest quality setting. |
@@ -35,18 +39,30 @@ It never changes your original videos and photos.
 
 ## How it looks
 
-<p align="center"><img src="docs/images/window.png" alt="The window: a list of two videos, the video with its title over it and its sound below, and the options beside it" width="900"><br><sub>Type the title and see it on the video</sub></p>
+<p align="center"><img src="docs/images/window.webp" alt="The window: a list of two videos, the video with its title over it and its sound below, and the options beside it" width="900"><br><sub>Type the title and see it on the video</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/place-photos.png" alt="What was said, beside the video. One photo sits on a word and shows in the video, the next waits for its word"></td>
-    <td width="50%"><img src="docs/images/done.png" alt="A finished video, with a switch between Before and After"></td>
+    <td width="50%"><img src="docs/images/place-photos.webp" alt="What was said, beside the video. One photo sits on a word and shows in the video, the next waits for its word"></td>
+    <td width="50%"><img src="docs/images/done.webp" alt="A finished video, with a switch between Before and After"></td>
   </tr>
   <tr>
     <td align="center">Click the word where a photo appears, and drag the photo where you want it</td>
     <td align="center">Compare before and after</td>
   </tr>
 </table>
+
+## Install it on a Mac
+
+You need a Mac with an Apple chip (M1 or newer), **macOS 15 or newer** and about 3 GB of free space. Intel Macs do not work.
+
+1. Download the file ending in `.dmg` from [the newest release](https://github.com/moizali-devs/breezetake/releases/latest) (under **Assets**), open it and drag **Breezetake** onto Applications.
+2. Open it. The Mac says it cannot check the app. Click **Done**.
+3. Open **System Settings, Privacy & Security**, scroll down to Security and click **Open Anyway** next to Breezetake.
+
+You do this once. The Mac asks because the app is signed without a paid Apple developer account and is not notarized by Apple. If you would rather not trust a download, [build it yourself](#build-it).
+
+The first start downloads about 1.3 GB of speech recognition files. After that the app works offline.
 
 ## Using it
 
@@ -56,7 +72,22 @@ It never changes your original videos and photos.
 
 **With photos,** drop them on the video before or after step 2. Once the pauses are cut, what you said shows beside the video. Click a word for each photo and see it there, choose how long it stays (3 seconds unless you change it), drag it on the video if you want it somewhere else, then press **Finish the video**. A video without photos never stops for this.
 
-On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, `⌘⌫` takes a video off the list, with Undo, and the space bar plays. With a photo on the video chosen, the arrows move it, `+` and `-` resize it and `0` puts it back.
+<details>
+<summary><b>Keyboard shortcuts on a Mac</b></summary>
+
+| Keys | What they do |
+|---|---|
+| `⌘O` | Add videos |
+| `⇧⌘O` | Add photos |
+| `⌘↩` | Make the video |
+| `⇧⌘R` | Show it in Finder |
+| `⌘⌫` | Take a video off the list, with Undo |
+| Space | Play |
+| Arrows | Move the chosen photo |
+| `+` and `-` | Resize the chosen photo |
+| `0` | Put the chosen photo back |
+
+</details>
 
 <details>
 <summary><b>The rules for photos</b></summary>
@@ -71,72 +102,43 @@ On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `
 
 </details>
 
-## Install it on a Mac
-
-You need a Mac with an Apple chip (M1 or newer), **macOS 15 or newer** and about 3 GB of free space. Intel Macs do not work.
-
-1. Download the `.dmg` from [Releases](../../releases/latest), open it and drag **Breezetake** onto Applications.
-2. Open it. The Mac says it cannot check the app. Click **Done**.
-3. Open **System Settings, Privacy & Security**, scroll down to Security and click **Open Anyway** next to Breezetake.
-
-You do this once. The Mac asks because the app is signed without a paid Apple developer account and is not notarized by Apple. If you would rather not trust a download, [build it yourself](#build-it).
-
-The first start downloads about 1.3 GB of speech recognition files. After that the app works offline.
-
 ## Updates
 
 Click **Check for updates** at the bottom of the window, or in the Breezetake menu on a Mac. If there is a new version you see what is new; **Update now** downloads it, puts it in place of the old one and opens it again. Your settings and the speech files stay. It waits while a video is being made, and asks before words or photos you placed would be lost.
 
 An update is only installed when it carries the signature of this project for exactly that version. Versions before 0.5.0 have no such button: install the newest `.dmg` over them once.
 
-## How it works
+## Privacy
 
-```mermaid
-flowchart LR
-  A[Your video] --> B[Recognise<br>the speech]
-  B --> C[Cut the<br>pauses]
-  C --> I[Find<br>the face]
-  I --> D{Photos, or<br>check first?}
-  D -- yes --> E[You click<br>the words]
-  D -- no --> F
-  E --> F[Lay out<br>the text]
-  F --> G[Draw and<br>export]
-  G --> H[New video,<br>same size]
-```
+Videos and photos stay on your computer. There is no account, no tracking and no upload. The app goes online for two things:
 
-The window decides nothing about video. It starts the engine as a separate process for each step and talks to it over a pipe, so Stop works at once and a crash in a video codec never takes the window down.
+- **The speech recognition files**, downloaded from Hugging Face and GitHub at the first start.
+- **Updates.** Each time it opens, and when you click **Check for updates**, it reads [one small file](https://github.com/moizali-devs/breezetake/releases/latest/download/latest.json) on GitHub that names the newest version. As with any website, GitHub sees your internet address. The app sends no version, name, number or anything about your videos. It downloads the update only after you click **Update now**.
 
-| Folder | What is in it |
-|---|---|
-| `ui/` | The window: plain HTML, CSS and JavaScript, no framework |
-| `src-tauri/` | The app itself: window commands, drag and drop, and the engine process |
-| `crates/pipeline/` | Every decision: cuts, captions, title, photos, names, errors. Pure Rust, tested without a video |
-| `crates/engine`, `analysis`, `vision`, `session`, `mcp`, `interchange` | Nuzky's engine |
-| `assets/`, `skills/` | Fonts, sounds, stickers and texts that the engine builds in |
-| `tests/mac/` | The tests of the finished disk image and of an update, with a real mouse |
+Without internet everything else works.
+
+## Limits
+
+- Captions are for English speech.
+- Apple Silicon and macOS 15 or newer only. There is no Windows or Linux installer.
+- The app is not notarized, so the Mac asks once before opening it.
+- Videos above 60 fps come out at 60.
+- Speech recognition makes mistakes, mostly with names. Turn on **Check the words first** when it matters.
+- Where TikTok and Instagram put their buttons is measured, not promised. They can move them.
 
 ## Tested
 
-What was measured for version 0.5.0, on real phone clips and on made-up ones. Rows that name an older version were measured then and not again:
+- **The finished app, on a Mac.** It ran on GitHub's virtual Macs with macOS 15.8, from the disk image: first download, videos, photos dragged with real mouse events, light and dark.
+- **The update button.** The app, built under the low number 0.0.1, updated itself to 0.5.0 with its own button and kept its settings and speech files. Changed, wrongly signed and broken-off downloads were refused, and the old version stayed.
+- **The videos.** Three talking clips of 48, 70 and 82 seconds became 40, 52 and 66 seconds, with no words lost (version 0.3.1).
 
-| | |
-|---|---|
-| **Length** | Three talking clips of 48, 70 and 82 seconds became 40, 52 and 66 seconds, with no words lost (0.3.1) |
-| **Size and rate** | 1080 × 1920 at 30 fps and 2160 × 3840 at 60 fps came out exactly as they went in (0.3.1) |
-| **Sound and picture** | Sound offset 0 ms, picture within one frame, checked at 21 cuts (0.1.0) |
-| **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card (0.2.0) |
-| **Same as before** | (0.4.0; the engine and the layout did not change since) Two exports with five photos that nobody dragged match 0.3.1 byte for byte. Five without photos, with all three looks and both cut styles, matched 0.2.0 and 0.3.0 (0.3.1) |
-| **Dragged photos** | (0.4.0) Tall, wide and see-through photos, dragged and resized with the mouse on an upright and a landscape video: in the export every edge was within 1 pixel of its planned place, and within 3 of what the window showed, on a 1080p picture |
-| **Preview** | Once the pauses are cut, title and captions sit within 4 pixels of the export on a 1080 wide picture: the three clips in all three looks, four moments each (0.3.1) |
-| **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC (0.3.1) |
-| **Your work stays** | Corrected words and a placed, dragged photo were kept through Stop, other cuts, Make again and Undo of a removed video (0.4.0) |
-| **Updates** | On a GitHub Mac, a copy built as version 0.0.1 updated itself to the finished 0.5.0 through its own button and opened again. Its signature was whole, settings and speech files were the same, and it made a video before and after. GitHub was a stand-in on that Mac. Refused, with the old version untouched: a changed package, another key's signature, an old package under a higher number, a download that breaks off. It did not update without internet, while a video was made, or from the disk image or a locked folder |
-| **Stop** | Work ends in under half a second, and no half-made file is left behind (0.3.1) |
-| **Photos** | Landscape, portrait, very tall, very wide, 108 megapixels, transparent, turned by EXIF and HEIC; on the first word, the last word and two words in a row (0.2.0) |
-| **Bad files** | Damaged videos and photos, silent videos and a crash of the engine each get a plain message, and the rest of the batch goes on (0.3.1) |
-| **On a Mac** | The finished disk image, on a GitHub Mac (macOS 15.8) without Homebrew: first download and two videos in about 18 minutes on a small virtual M1, whose graphics are very slow at speech recognition (about two minutes on a virtual M2 Pro, 0.4.0), then videos and an iPhone-style HEIC dragged in, placed, dragged, resized and finished with real mouse events, in light and dark. In the finished video the photo was where the window had shown it. An HEVC original and a finished video play in the window. Quitting in the middle asks, and the keys for Close, Quit and Remove do what they should, also while typing |
+**Not tested:** a physical Mac, macOS 26 or newer, an update that needs the password of an administrator, and whether a Mac asks again for access to folders such as Desktop after an update.
 
-Not tested: a physical Mac, macOS 26 or newer, an update that needs the password of an administrator, and whether a Mac asks again for access to folders such as Desktop after an update.
+[Everything that was measured](docs/testing.md), with the version it was measured on.
+
+## How it works
+
+The app finds the speech, cuts the pauses, looks for the face, lays out the text and exports a new video of the same size. [How it works](docs/how-it-works.md) has a diagram and says what is in each folder.
 
 ## Build it
 
@@ -158,27 +160,13 @@ The disk image, the source archive and a list of every bundled library land in `
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers working on the code, also on Windows. `cargo test -p breezetake-pipeline` needs only Rust.
 
-## Limits
+## Questions and problems
 
-- Captions are for English speech.
-- Apple Silicon and macOS 15 only. There is no Windows or Linux installer.
-- The app is not notarized, so the Mac asks once before opening it.
-- Videos above 60 fps come out at 60.
-- Speech recognition makes mistakes, mostly with names. Turn on **Check the words first** when it matters.
-- Where TikTok and Instagram put their buttons is measured, not promised. They can move them.
-
-## Privacy
-
-Videos and photos stay on your computer. There is no account, no tracking and no upload. The app goes online for two things:
-
-- **The speech recognition files**, downloaded from Hugging Face and GitHub at the first start.
-- **Updates.** Each time it opens, and when you click **Check for updates**, it reads [one small file](https://github.com/moizali-devs/breezetake/releases/latest/download/latest.json) on GitHub that names the newest version. As with any website, GitHub sees your internet address. The app sends no version, name, number or anything about your videos. It downloads the update only after you click **Update now**.
-
-Without internet everything else works.
+[Open an issue](https://github.com/moizali-devs/breezetake/issues/new/choose) and say what happened. Issues are public, so please do not attach private videos. For a security problem, read [SECURITY.md](SECURITY.md).
 
 ## Who made what
 
-**From [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha** ([commit 7473e70](https://github.com/nuzkyapp/nuzky/commit/7473e70)), by Tomáš Mach and contributors: the engine crates listed above with their tests, and everything in `assets/` and `skills/`. That is most of the code here.
+**From [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha** ([commit 7473e70](https://github.com/nuzkyapp/nuzky/commit/7473e70)), by Tomáš Mach and contributors: [the engine crates](docs/how-it-works.md) with their tests, and everything in `assets/` and `skills/`. That is most of the code here.
 
 **Added or changed in Breezetake:** the window (`ui/`), the app shell (`src-tauri/`), the pipeline (`crates/pipeline/`), the Mac build and its tests. In the engine, three small changes: HEIC photos stored as one picture are read as photos, a more accurate speech model is on its list, and more weights of TikTok Sans are built in. Nuzky's editor, accounts, AI panel, phone app and updater were taken out. [CHANGELOG.md](CHANGELOG.md) has the dates, and the first commit is Nuzky unchanged, so `git diff` shows every difference.
 

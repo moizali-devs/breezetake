@@ -1,6 +1,8 @@
 # Contributing
 
-Problems and ideas are welcome as issues. Please leave private videos out of them: say what the video is (length, size, frame rate, phone) instead.
+Problems and ideas are welcome as [issues](https://github.com/moizali-devs/breezetake/issues/new/choose), security problems [in private](SECURITY.md). Please leave private videos out of them: say what the video is (length, size, frame rate, phone) instead.
+
+[How it works](docs/how-it-works.md) shows the steps and the folders.
 
 ## Where things go
 
