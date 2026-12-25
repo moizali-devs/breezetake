@@ -40,7 +40,7 @@ The songs are files of a release of their own, `songs-1`, beside their list, `so
 > **The songs release must NEVER be marked as the latest release.** The updater reads the latest release. If that is the songs, no app finds an update any more. Always give `--latest=false`, and look afterwards: `gh release view --json tagName` must name an app version.
 
 1. Take only music that may be used in any video, also a paid one, without naming anybody: CC0 or public domain. Keep the page that says so; it goes into `source`.
-2. Make it an `.m4a` (AAC, 48 kHz, stereo) at -16 LUFS. All songs must be equally loud, because the app does not measure them.
+2. Make it an `.m4a` (AAC, 44.1 or 48 kHz, stereo) at -16 LUFS. All songs must be equally loud, because the app does not measure them.
 3. Add it to `songs.json`: `id` (small letters, digits and dashes, never used again for another song), `title`, `artist`, `moods` (happy, sad, calm, hype, serious, funny, inspiring, dark), `seconds`, `file`, `url`, `bytes`, `sha256`, `license` and `source`.
 4. Copy the list to `crates/pipeline/songs.json` and run `cargo test -p breezetake-pipeline`. One wrong entry and the app ignores the whole list.
 5. Upload the songs first and the list last: `gh release upload songs-1 new.m4a`, then `gh release upload songs-1 songs.json --clobber`. The first time: `gh release create songs-1 --latest=false --title "Songs" files/*.m4a songs.json`.

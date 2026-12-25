@@ -207,6 +207,8 @@ jobs:
           path: built
           run-id: ${{ env.BUILT_BY }}
           github-token: ${{ github.token }}
+      # Only main may use the key. A build of another branch has no signed update to test.
+      - run: test -d built/breezetake-update || { echo "::error::Run $BUILT_BY has no signed update"; exit 1; }
       - run: bash tests/mac/update.sh built/breezetake-mac/older/*.dmg built/breezetake-update built/breezetake-mac/clips results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

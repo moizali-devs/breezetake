@@ -228,10 +228,11 @@ under_the_voice "a shorter song" "$with" "$without"
 check "it repeats: heard in every second" test "${heard:-0}" = "${seconds:-1}"
 pkill -f "$exe"; sleep 3
 
-# The next start has the song of the last video. Its file is gone and GitHub out of reach: no video without the music.
-stop_serving; rm "$songs"/short*.m4a
+# The next start has the song of the last video. Then its file is gone and GitHub out of reach: no video without music.
+stop_serving
 launch "$work/songs" "" "$in/talk.mov"; sleep 10
 check "a new video starts with the last song" sees 13-remembered "Short test song.*song of your last video" 20
+rm "$songs"/short*.m4a
 make_it "Make my video"; check "a song that is gone stops the video and says so" sees 13-gone "without music" 40
 check "nothing was made without it" test "$(find "$work/songs/finished" -name '*.mp4' | wc -l | tr -d ' ')" = 3
 serve
