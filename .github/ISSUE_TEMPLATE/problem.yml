@@ -1,0 +1,36 @@
+name: Something went wrong
+description: The app did not do what it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Please do not attach private videos or photos, describe them instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what came instead? If the app showed a message, copy it here.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Breezetake version
+      description: In the Breezetake menu, under About Breezetake.
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac
+      description: In the Apple menu, under About This Mac.
+      placeholder: MacBook Air M2, macOS 15.5
+    validations:
+      required: true
+  - type: input
+    id: video
+    attributes:
+      label: The video, if it is about one
+      description: Length, size, frame rate and the phone or app it came from.
+      placeholder: 45 seconds, 1080 x 1920, 30 fps, iPhone 14

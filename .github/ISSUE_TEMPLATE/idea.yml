@@ -1,0 +1,15 @@
+name: Idea
+description: Something Breezetake could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: Say what you want to end up with. Breezetake stays a one-button app, so ideas that need no extra steps fit best.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it now?
