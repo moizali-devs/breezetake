@@ -86,6 +86,15 @@ check "nothing keeps running after quitting" bash -c "! pgrep -f 'breezetake mcp
 mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
 cp "$in/talk.mov" "$work/Dragged in.mov"
 hand() { "$work/hand" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
+sees() { # <name of the picture> <text, or several with |> [seconds]
+  local end=$((SECONDS + ${3:-15}))
+  while :; do
+    screencapture -x "$out/$1.png"; "$work/hand" read "$out/$1.png" | tr '\n' ' ' > "$work/text"
+    grep -qiE "$2" "$work/text" && return 0
+    [ "$SECONDS" -lt "$end" ] || { note "on the screen instead of '$2': $(cut -c1-600 "$work/text")"; return 1; }
+  done
+}
+press() { "$work/hand" press "$1" | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
 video_plays() { # the same spot in the middle of the window twice, a moment apart
   hand key 49 0; sleep 1; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$out/$1-later.png"; hand key 49 0
   ! cmp -s "$out/$1.png" "$out/$1-later.png"
@@ -139,7 +148,9 @@ if hand drag 330 300 "$work/My song.aiff"; then pass "a sound file was dropped o
 sleep 8; shot 9-song-dropped
 check "the app keeps its own copy of the song" bash -c "ls '$work'/drop/songs/own/*.m4a"
 rm "$work/My song.aiff"
-hand click -150 -37
+press "Make again"
+check "a video with a photo shows its words again" sees 9-words-again "Finish the video" 1200
+press "Finish the video"
 if finished "$work/drop" $((before + 1)) 1200; then pass "the video was made again with the song, original deleted"; else fail "video with a song"; fi
 sleep 2; shot 9-with-song
 with=$(ls -t "$work"/drop/finished/*.mp4 | head -1); cp "$with" "$out/drop-with-own-song.mp4"
@@ -157,15 +168,6 @@ pkill -f "$exe"; sleep 2
 
 # The list of songs. First from the real GitHub. Until the songs are there, the app shows the list it brought.
 . "$here/github.sh"
-sees() { # <name of the picture> <text, or several with |> [seconds]
-  local end=$((SECONDS + ${3:-15}))
-  while :; do
-    screencapture -x "$out/$1.png"; "$work/hand" read "$out/$1.png" | tr '\n' ' ' > "$work/text"
-    grep -qiE "$2" "$work/text" && return 0
-    [ "$SECONDS" -lt "$end" ] || { note "on the screen instead of '$2': $(cut -c1-600 "$work/text")"; return 1; }
-  done
-}
-press() { "$work/hand" press "$1" | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
 # Refused songs are problems too; only new ones count for the next video.
 make_it() { rm -f "$work/songs/cache/jobs/problems.log"; press "$1"; }
 songs="$work/songs/songs"
