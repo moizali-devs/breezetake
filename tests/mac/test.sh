@@ -213,9 +213,17 @@ done
 press "Done"; stop_serving; sleep 1
 press "Add song|Change"; check "without internet it says so" sees 12-offline "Connect to the internet" 40
 mode fine; serve; sleep 12
-press "Long test song"; check "with internet again the song arrives" arrives long
+# Where the video is and how long it is. It leaves its place when it plays, for which the free Macs need up to ten seconds.
+clock() { screencapture -x "$out/12-plays.png"; "$work/hand" read "$out/12-plays.png" | grep -E '^0:[0-9][0-9]$' | tail -2 | tr '\n' ' '; }
+plays_by_itself() {
+  local now
+  for _ in $(seq 20); do now=$(clock); [ "$now" != "$was" ] && [ "${now#* }" = "${was#* }" ] && return 0; sleep 1; done
+  note "the clock stayed at $was, last seen $now"; return 1
+}
+was=$(clock); press "Long test song"; check "with internet again the song arrives" arrives long
 check "it is the one on the list" cmp "$in/long-test-song.m4a" "$(find "$songs" -maxdepth 1 -name 'long*.m4a')"
 check "it is chosen" sees 12-chosen "With .?Long test song" 15
+check "the video plays by itself with the new song" plays_by_itself
 check "the web view plays it" "$work/sound" plays "$in/long-test-song.m4a"
 press "Done"; sleep 1; make_it "Make again"
 check "the video is made again with the song" finished "$work/songs" 2 1200
