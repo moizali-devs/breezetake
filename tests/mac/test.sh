@@ -14,6 +14,9 @@ note "$(sw_vers -productVersion) $(uname -m) $(sysctl -n machdep.cpu.brand_strin
 [ -d /opt/homebrew ] && sudo mv /opt/homebrew /opt/homebrew-away
 check "Homebrew and FFmpeg are gone" bash -c '! ls /opt/homebrew /usr/local/Cellar >/dev/null 2>&1 && ! PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin command -v ffmpeg'
 
+work=$(mktemp -d)
+swiftc -O -o "$work/hand" "$here/mouse.swift" || exit 1
+swiftc -O -o "$work/sound" "$here/sound.swift" || exit 1
 mount=$(mktemp -d)
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$in"/*.dmg >/dev/null && ls -la "$mount"
 ditto "$mount/Breezetake.app" "$app" && hdiutil detach "$mount" >/dev/null
@@ -62,7 +65,6 @@ finished() { # <data folder> <how many> <seconds>
   return 1
 }
 
-work=$(mktemp -d)
 # Nothing in it yet, light and then dark.
 launch "$work/empty" ""; sleep 6; shot 0-empty-light; pkill -f "$exe"; sleep 2
 begun=$SECONDS
@@ -83,11 +85,14 @@ check "nothing keeps running after quitting" bash -c "! pgrep -f 'breezetake mcp
 
 mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
 cp "$in/talk.mov" "$work/Dragged in.mov"
-swiftc -O -o "$work/hand" "$here/mouse.swift" || exit 1
 hand() { "$work/hand" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
 video_plays() { # the same spot in the middle of the window twice, a moment apart
   hand key 49 0; sleep 1; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$out/$1-later.png"; hand key 49 0
   ! cmp -s "$out/$1.png" "$out/$1-later.png"
+}
+under_the_voice() { # <what> <video with the song> <the same without>
+  read -r under heard seconds end longer < <("$work/sound" under "$2" "$3"); note "$1: ${under:-nothing} dB under the voice, heard in ${heard:-0} of ${seconds:-0} seconds, $end dB quieter at the end, length differs by $longer ms"
+  check "$1: 8 to 20 dB under the voice, fades out, same length" awk -v u="${under:-0}" -v e="${end:-0}" -v l="${longer:-99}" 'BEGIN { exit !(u >= 8 && u <= 20 && e >= 8 && l <= 1) }'
 }
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || defaults write -g AppleInterfaceStyle Dark
 # The places below are counted from the nearest corner of the window, which is as large as the screen allows.
@@ -129,6 +134,7 @@ if rose 497 392 && ! rose 381 312 && ! rose 420 383; then pass "the photo is in 
 # A song of one's own: a sound file dropped on the chosen video is under it from then on, and it can be made again.
 say -o "$work/My song.aiff" "This stands in for a song. It only has to be longer than five seconds, so it goes on for a while, and then it ends."
 before=$(ls "$work/drop/finished" | wc -l)
+without=$(ls -t "$work"/drop/finished/face*.mp4 | head -1)
 if hand drag 330 300 "$work/My song.aiff"; then pass "a sound file was dropped on the video"; else fail "dropping a song"; fi
 sleep 8; shot 9-song-dropped
 check "the app keeps its own copy of the song" bash -c "ls '$work'/drop/songs/own/*.m4a"
@@ -136,6 +142,8 @@ rm "$work/My song.aiff"
 hand click -150 -37
 if finished "$work/drop" $((before + 1)) 1200; then pass "the video was made again with the song, original deleted"; else fail "video with a song"; fi
 sleep 2; shot 9-with-song
+with=$(ls -t "$work"/drop/finished/*.mp4 | head -1); cp "$with" "$out/drop-with-own-song.mp4"
+under_the_voice "a song of one's own, under a video with a photo" "$with" "$without"
 # Command and Backspace: in the title they delete the text; elsewhere they remove the video, whose photo goes 12 s later.
 has_photo() { ls "$work"/drop/cache/jobs/*-photos/*.heic >/dev/null 2>&1; }
 hand click -150 94; hand key 0 0; hand key 11 0; sleep 1; shot 9-title-typed
@@ -146,6 +154,88 @@ if has_photo; then fail "Command and Backspace remove the video"; else pass "Com
 hand key 13 0 cmd; sleep 5
 if window_up; then fail "Command and W close the window when nothing is unfinished"; else pass "Command and W close the window when nothing is unfinished"; fi
 pkill -f "$exe"; sleep 2
+
+# The list of songs. First from the real GitHub. Until the songs are there, the app shows the list it brought.
+. "$here/github.sh"
+sees() { # <name of the picture> <text, or several with |> [seconds]
+  local end=$((SECONDS + ${3:-15}))
+  while :; do
+    screencapture -x "$out/$1.png"; "$work/hand" read "$out/$1.png" | tr '\n' ' ' > "$work/text"
+    grep -qiE "$2" "$work/text" && return 0
+    [ "$SECONDS" -lt "$end" ] || { note "on the screen instead of '$2': $(cut -c1-600 "$work/text")"; return 1; }
+  done
+}
+press() { "$work/hand" press "$1" | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
+# Refused songs are problems too; only new ones count for the next video.
+make_it() { rm -f "$work/songs/cache/jobs/problems.log"; press "$1"; }
+songs="$work/songs/songs"
+arrives() { for _ in $(seq 40); do ls "$songs"/$1*.m4a >/dev/null 2>&1 && return 0; sleep 1; done; return 1; } # <how its name begins>
+first=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["songs"][0]["title"])' "$here/../../crates/pipeline/songs.json")
+mkdir -p "$work/songs/engine"; mv "$work/drop/engine/models" "$work/songs/engine/"
+launch "$work/songs" "" "$in/face.mp4"; sleep 10
+make_it "Make my video"; check "a video without music, to compare with" finished "$work/songs" 1 1200
+without=$(ls "$work"/songs/finished/*.mp4)
+sleep 2; press "Add song"; check "the list of songs opens" sees 11-list "$first" 20
+if curl -fsL -o /dev/null https://github.com/moizali-devs/breezetake/releases/download/songs-1/songs.json; then
+  press "$first"; check "a real song arrives from GitHub: $first" arrives; sleep 3; shot 11-real-song
+  check "the web view plays the real song" "$work/sound" plays "$(find "$songs" -maxdepth 1 -name '*.m4a')"
+  press "Done"
+else
+  note "songs-1 is not published: no real song was downloaded"
+  press "$first"; check "a song that is not there is refused with a reason" sees 11-not-there "did not download" 40
+  press "Done"
+fi
+
+# Then from the stand-in, with two songs of this test's own.
+fake_github
+cp "$in"/*-test-song.m4a "$site/"
+python3 - "$site" <<'LIST'
+import hashlib, json, pathlib, sys
+site = pathlib.Path(sys.argv[1])
+songs = []
+for name, seconds in (('long', 40), ('short', 8)):
+    file = f'{name}-test-song.m4a'
+    data = (site / file).read_bytes()
+    songs.append({'id': f'{name}-test-song', 'title': f'{name.capitalize()} test song', 'artist': 'Nobody', 'moods': ['calm'],
+                  'seconds': seconds, 'file': file, 'url': f'https://github.com/moizali-devs/breezetake/releases/download/songs-1/{file}',
+                  'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'license': 'CC0-1.0', 'source': 'made by the test'})
+(site / 'songs.json').write_text(json.dumps({'version': 1, 'songs': songs}))
+LIST
+serve
+sleep 1; press "Add song|Change"; check "the newest list is used" sees 12-new-list "Long test song" 30
+for how in "tampered:a song with one changed byte" "cut:a song that breaks off"; do
+  mode "${how%%:*}"; press "Long test song"; sleep 3
+  if sees "12-${how%%:*}" "did not download" 40 && grep -q "^${how%%:*} .*/long-test-song.m4a" "$site/requests.log" && ! ls "$songs"/long* >/dev/null 2>&1; then pass "${how#*:} is refused, and nothing of it is kept"; else fail "${how#*:}"; fi
+  press "Done"; sleep 1; press "Add song|Change"; sleep 2
+done
+press "Done"; stop_serving; sleep 1
+press "Add song|Change"; check "without internet it says so" sees 12-offline "Connect to the internet" 40
+mode fine; serve; sleep 12
+press "Long test song"; check "with internet again the song arrives" arrives long
+check "it is the one on the list" cmp "$in/long-test-song.m4a" "$(find "$songs" -maxdepth 1 -name 'long*.m4a')"
+check "it is chosen" sees 12-chosen "With .?Long test song" 15
+check "the web view plays it" "$work/sound" plays "$in/long-test-song.m4a"
+press "Done"; sleep 1; make_it "Make again"
+check "the video is made again with the song" finished "$work/songs" 2 1200
+with=$(ls -t "$work"/songs/finished/*.mp4 | head -1); cp "$with" "$out/with-a-song.mp4"; cp "$without" "$out/without-a-song.mp4"
+under_the_voice "a longer song" "$with" "$without"
+sleep 2; press "Change"; sleep 2; press "Short test song"; arrives short; sleep 2; press "Done"; sleep 1; make_it "Make again"
+check "and with a song that is shorter than the video" finished "$work/songs" 3 1200
+with=$(ls -t "$work"/songs/finished/*.mp4 | head -1); cp "$with" "$out/with-a-short-song.mp4"
+under_the_voice "a shorter song" "$with" "$without"
+check "it repeats: heard in every second" test "${heard:-0}" = "${seconds:-1}"
+pkill -f "$exe"; sleep 3
+
+# The next start has the song of the last video. Its file is gone and GitHub out of reach: no video without the music.
+stop_serving; rm "$songs"/short*.m4a
+launch "$work/songs" "" "$in/talk.mov"; sleep 10
+check "a new video starts with the last song" sees 13-remembered "Short test song.*song of your last video" 20
+make_it "Make my video"; check "a song that is gone stops the video and says so" sees 13-gone "without music" 40
+check "nothing was made without it" test "$(find "$work/songs/finished" -name '*.mp4' | wc -l | tr -d ' ')" = 3
+serve
+make_it "Try again"; check "Try again gets the song and makes the video" finished "$work/songs" 4 1200
+sleep 2; shot 13-finished
+cp "$site/requests.log" "$out/requests.txt"; real_github; pkill -f "$exe"; sleep 2
 
 # What a downloaded copy meets: the Mac should refuse it until Open Anyway.
 xattr -w -r com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$app"

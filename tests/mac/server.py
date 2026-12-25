@@ -5,10 +5,10 @@ Serves the folder's files by their names, whatever comes before them in the addr
   fine      nothing
   same      latest.json names the version in `old-version`
   newer     latest.json names version 99.0.0 for the same package
-  tampered  one byte of the package is different
+  tampered  one byte of the package or song is different
   wrongkey  the signature is made with another key, the one in `wrong.sig`
-  cut       the package stops half way
-  slow      the package takes about 12 seconds
+  cut       the package or song stops half way
+  slow      the package or song takes about 12 seconds
   broken    a web page in place of latest.json
 """
 import json
@@ -32,7 +32,7 @@ class Releases(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         data = file.read_bytes()
-        package = name.endswith('.tar.gz')
+        package = name.endswith(('.tar.gz', '.m4a'))
         if name == 'latest.json':
             news = json.loads(data)
             if mode == 'same':

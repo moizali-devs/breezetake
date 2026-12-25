@@ -3,7 +3,7 @@
 # everything that can go wrong on the way. For a throwaway GitHub Mac.
 #   tests/mac/update.sh <older .dmg> <folder with the signed package, latest.json and wrong.sig> <test clips> <results>
 #   tests/mac/update.sh live <.dmg> <results>     asks the real GitHub whether this version is the newest
-# The app has no setting for where updates come from. So this Mac is made to believe that github.com is server.py here.
+# github.sh says how this Mac is made to believe that it is GitHub.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 app="/Applications/Breezetake.app"; exe="$app/Contents/MacOS/breezetake"; bad=0
@@ -14,6 +14,7 @@ fail() { echo "FAIL  $*" | tee -a "$out/update.txt"; bad=1; }
 note() { echo "      $*" | tee -a "$out/update.txt"; }
 check() { local name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 work=$(mktemp -d)
+. "$here/github.sh"
 swiftc -O -o "$work/hand" "$here/mouse.swift" || exit 1
 version_of() { /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$1/Contents/Info.plist"; }
 running() { pgrep -f "^$exe" >/dev/null; }
@@ -56,27 +57,8 @@ quit
 marks() { (cd "$data/engine/models" && find . -type f -exec shasum -a 256 {} + | sort); shasum -a 256 < "$data/settings.json"; }
 
 # github.com is this Mac now.
-site="$work/site"; mkdir "$site"; cp "$package"/* "$site/"; echo "$old" > "$site/old-version"; echo same > "$site/mode"; touch "$site/requests.log"
-cat > "$work/cert.conf" <<'CONF'
-[req]
-distinguished_name = name
-x509_extensions = site
-prompt = no
-[name]
-CN = Breezetake test
-[site]
-subjectAltName = DNS:github.com
-basicConstraints = critical,CA:TRUE
-keyUsage = critical,digitalSignature,keyCertSign
-extendedKeyUsage = serverAuth
-CONF
-openssl req -x509 -newkey rsa:2048 -nodes -days 30 -config "$work/cert.conf" -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-sudo security authorizationdb write com.apple.trust-settings.admin allow 2>/dev/null
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$work/cert.pem"
-echo "127.0.0.1 github.com" | sudo tee -a /etc/hosts >/dev/null; sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder
-serve() { sudo python3 "$here/server.py" "$site" 443 "$work/cert.pem" "$work/key.pem" 2>"$out/server.txt" & sleep 2; }
-stop_serving() { sudo pkill -f server.py; sleep 1; }
-mode() { echo "$1" > "$site/mode"; }
+fake_github
+cp "$package"/* "$site/"; echo "$old" > "$site/old-version"; mode same
 asked() { grep -c "^$1 .*tar.gz" "$site/requests.log"; }
 serve
 check "this Mac takes the test server for GitHub" bash -c "curl -fsS https://github.com/moizali-devs/breezetake/releases/latest/download/latest.json | grep -q '\"$old\"'"
@@ -151,5 +133,5 @@ footer; check "from a locked folder as well" sees locked "drag it onto Applicati
 quit
 check "neither was touched" test "$(version_of /opt/locked/Breezetake.app)" = "$old"
 cp "$site/requests.log" "$out/requests.txt"
-stop_serving; sudo sed -i '' '/127.0.0.1 github.com/d' /etc/hosts; sudo dscacheutil -flushcache
+real_github
 exit $bad

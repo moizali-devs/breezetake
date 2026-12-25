@@ -99,6 +99,10 @@ jobs:
           sips -s format heic tests/mac/photos/hills.jpg --out target/release/bundle/clips/hills.heic
           sips -s format heic tests/mac/photos/jar-turned.jpg --out target/release/bundle/clips/jar-turned.heic
           cp tests/mac/photos/cutout.png target/release/bundle/clips/
+          # Two sounds that stand in for songs of the list, as loud as those. The short one is shorter than the video.
+          for song in short:8 long:40; do
+            ffmpeg -v error -f lavfi -i "sine=440:r=44100:d=${song#*:}" -af loudnorm=I=-16,aresample=44100 -ac 2 -c:a aac -b:a 160k "target/release/bundle/clips/${song%:*}-test-song.m4a"
+          done
           sips -g pixelWidth -g pixelHeight target/release/bundle/clips/*.heic
           ffprobe -v error -show_entries stream_group=nb_streams:stream_side_data=rotation target/release/bundle/clips/jar-turned.heic || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
