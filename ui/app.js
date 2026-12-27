@@ -1232,6 +1232,17 @@ async function openChecker(card) {
   showTray(current());
 }
 
+// The still without the time the engine writes below it.
+async function bare(url, card) {
+  if (!url) return null;
+  const image = new Image();
+  image.src = url;
+  try { await image.decode(); } catch { return null; }
+  const canvas = make('canvas', { width: image.width, height: Math.min(image.height, Math.floor((image.width * card.clip.height) / card.clip.width)) });
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
 // The B-roll as a list. `place` is the visual that is getting its words, with the first one once that was clicked, and
 // `stills` the pictures by visual, each with its number.
 const rolls = { key: '', place: null, stills: new Map(), known: new Set() };
@@ -1260,7 +1271,7 @@ async function loadStills(card) {
   for (const one of card.broll) {
     if ((rolls.stills.get(one.id)?.still ?? 0) === one.still) continue;
     rolls.stills.set(one.id, { still: one.still, url: rolls.stills.get(one.id)?.url });
-    const url = await invoke('broll_picture', { id: card.id, shot: one.id });
+    const url = await bare(await invoke('broll_picture', { id: card.id, shot: one.id }), card);
     const now = rolls.stills.get(one.id);
     if (now.still !== one.still) continue;
     now.url = url;
@@ -1318,7 +1329,7 @@ function showRolls(card) {
       const kind = one.file ?? KINDS[one.design?.kind] ?? 'New card';
       const note = one.error ?? (one.off ? 'Left out' : one.words && !one.time ? 'Left out: something else is on screen then' : '');
       const change = async (name, more = {}) => { await invoke(name, { id: card.id, shot: one.id, ...more }); await refresh(); goToRoll(one.id); };
-      const still = make('span', { className: 'still' });
+      const still = make('span', { className: `still ${card.clip.width > card.clip.height ? 'lying' : ''}` });
       const url = rolls.stills.get(one.id)?.url;
       if (url) still.style.backgroundImage = `url(${url})`;
       const go = make('button', { className: 'go', title: one.words ? 'Show it on the video' : '', onclick: () => (one.words ? goToRoll(one.id) : placeRoll(one.id)) }, still,

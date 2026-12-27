@@ -259,9 +259,13 @@ pub fn between(title: Option<&Title>, caption_y: f64, look: Look, canvas: Canvas
 /// left gets covered, from below; captions and buttons never. A small picture is at most doubled, so it stays sharp.
 /// Like a cutaway, a photo may cover the speaker.
 pub fn photo(size: (i64, i64), title: Option<&Title>, caption_y: f64, look: Look, canvas: Canvas) -> PhotoPlace {
+    photo_between(size, between(title, caption_y, look, canvas), canvas)
+}
+
+/// Lays a photo out as [`photo`] does, between two heights.
+pub fn photo_between(size: (i64, i64), (top, bottom): (f64, f64), canvas: Canvas) -> PhotoPlace {
     let high = canvas.units_high();
     let wide = canvas.width as f64 / canvas.unit();
-    let (top, bottom) = between(title, caption_y, look, canvas);
     let widest = if canvas.tall() { wide - 300.0 } else { wide * 0.7 };
     let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
     let doubled = 2.0_f64.max(360.0 / w.max(h));

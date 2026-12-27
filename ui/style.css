@@ -403,12 +403,14 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 .roll .go { display: flex; gap: 11px; width: 100%; text-align: left; align-items: center; }
 .roll .go > span:last-child { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .roll .still { flex: none; width: 54px; height: 82px; border-radius: 7px; background: var(--fill-hover) center 22% / cover no-repeat; transition: opacity .2s; }
+.roll .still.lying { width: 82px; height: 46px; background-position: center; }
 .roll.drawing .still { opacity: .45; }
 .roll b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .roll q { quotes: none; color: var(--soft); font-size: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .roll small { font-size: 11px; color: var(--soft); }
 .roll small.bad { color: var(--bad); }
 .roll .does { display: flex; gap: 6px; margin: 7px 0 0 65px; }
+.roll:has(.lying) .does { margin-left: 93px; }
 .roll .small { padding: 3px 9px; font-size: 11.5px; min-height: 0; height: auto; }
 .roll.off .still, .roll.off b, .roll.off q { opacity: .4; }
 #text .from { border-radius: 5px; background: var(--accent); color: #fff; }

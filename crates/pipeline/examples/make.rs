@@ -36,7 +36,8 @@ fn main() -> Result<(), String> {
     std::fs::write(job.folder.join("words.json"), words).map_err(|e| e.to_string())?;
     let song = std::env::var_os("SONG").map(PathBuf::from);
     let proposed = if settings.broll { propose(&prepared, title, &settings) } else { Vec::new() };
-    let broll: Vec<Clipped> = proposed.into_iter().map(|visual| Clipped { visual, file: None }).collect();
+    let broll: Vec<Clipped> =
+        proposed.into_iter().map(|visual| Clipped { visual, chosen: false, file: None }).collect();
     for (clipped, time) in broll.iter().zip(broll_times(&prepared, &broll, &[])) {
         let (from, to) = time.map(|(a, b)| (a as f64 / 1e6, b as f64 / 1e6)).unwrap_or_default();
         let said: Vec<&str> =

@@ -149,6 +149,8 @@ struct Shot {
     words: Option<(usize, usize)>,
     design: Option<Design>,
     file: Option<PathBuf>,
+    /// The person put it on its words.
+    chosen: bool,
     off: bool,
     error: Option<String>,
     /// What the still shows, the still, and how many there were.
@@ -222,7 +224,10 @@ impl Entry {
         let mut found: Vec<_> = on
             .filter_map(|shot| {
                 let ((from, to), design) = (shot.words?, shot.design?);
-                Some((shot.id, Clipped { visual: Visual { from, to, design }, file: shot.file.clone() }))
+                Some((
+                    shot.id,
+                    Clipped { visual: Visual { from, to, design }, chosen: shot.chosen, file: shot.file.clone() },
+                ))
             })
             .collect();
         found.sort_by_key(|(_, clipped)| (clipped.visual.from, clipped.visual.to));
@@ -404,6 +409,7 @@ impl Shot {
             words: None,
             design: file.is_some().then_some(Design { kind: Kind::Own, full: true }),
             file,
+            chosen: false,
             off: false,
             error: None,
             drawn: String::new(),
@@ -812,6 +818,7 @@ impl Queue {
             let Some(shot) = shots.iter_mut().find(|one| one.id == shot) else { return };
             shot.anchors = Some((first, last));
             shot.words = Some((from, to));
+            shot.chosen = true;
             shot.off = false;
             if shot.file.is_none() {
                 // The design stays when it fits the new words too.

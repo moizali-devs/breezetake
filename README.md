@@ -9,7 +9,7 @@
   <a href="LICENSE"><img alt="GPL 3.0 or later" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-ffcd5c"></a>
 </p>
 
-Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, writes the captions, puts your title at the top, pops up your photos on the words you choose and puts a song under your voice. The new video keeps the size and frame rate of the original (up to 60 fps). Made by Moiz for a creator friend who wanted his videos edited without learning an editor.
+Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, writes the captions, puts your title at the top, pops up your photos on the words you choose, puts a song under your voice and, if you want, adds B-roll that fits what you say. The new video keeps the size and frame rate of the original (up to 60 fps). Made by Moiz for a creator friend who wanted his videos edited without learning an editor.
 
 > **Built on [Nuzky](https://github.com/nuzkyapp/nuzky).** The video engine that does the decoding, speech recognition, cutting, drawing and export is Nuzky's work, by Tomáš Mach and contributors, under the GPL. Breezetake adds a one-button app around it. [Who made what](#who-made-what) has the details. The Nuzky project does not make or support this app.
 
@@ -27,6 +27,7 @@ Breezetake edits talking videos for TikTok and Reels. It takes out the pauses, w
 | **Places the title** | Centred near the top, broken into even lines, and moved up when it would cover a face. It stays on or fades after 5 seconds. |
 | **Pops up photos** | Drop photos on a video, then click the word where each one appears. Drag them to another place or pull a corner to resize them, or leave that to the app. JPG, PNG with transparency, HEIC and WebP. |
 | **Adds music** | Pick a song by mood, or use your own. It plays quietly under the voice, in the preview too, repeats when the video is longer and fades out at the end. |
+| **Adds B-roll** | Switch it on and the app suggests cards and small drawings from what you say: steps, lists that build up, numbers, quotes with the key words marked. Each comes and goes on a spoken word. Swap or remove any of them, or put in your own picture or clip. Made on your computer, without the internet. |
 | **Keeps the quality** | Same width, height and frame rate, encoded at the engine's highest quality setting. |
 | **Shows it first** | The preview plays your video with the title, captions and photos where they will be, and skips the pauses once they are found. Change something after it is done and you see that too. |
 | **Lets you fix words** | Click a word to correct it or hide it. A list of names gets spelled your way. Corrections stay when you make the video again. |
@@ -57,6 +58,8 @@ It never changes your original videos and photos.
 
 **With photos,** drop them on the video before or after step 2. Once the pauses are cut, what you said shows beside the video. Click a word for each photo and see it there, choose how long it stays (3 seconds unless you change it), drag it on the video if you want it somewhere else, then press **Finish the video**. A video without photos never stops for this.
 
+**With B-roll,** switch it on before step 3. The app stops once and shows its suggestions in a list beside the video. Click one to see it, **Swap** it for another design, **Change words** to move it, or **Remove** it. **Add picture or clip** puts in your own file on the words you click. Then press **Finish the video**.
+
 **With music,** press **Add song** and click one. It downloads once and plays with your video; click another to compare. **Use my own song** takes a sound file or a video, and so does dropping a sound file on the window. Every video has its own song. A new one starts with the last song you used, and says so; after the small x it starts without.
 
 On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `⇧⌘R` shows it in Finder, `⌘⌫` takes a video off the list, with Undo, and the space bar plays. With a photo on the video chosen, the arrows move it, `+` and `-` resize it and `0` puts it back.
@@ -71,6 +74,18 @@ On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `
 - Where the app puts it, only a very long title, one that leaves less than a quarter of the picture free, can be partly covered. Captions and buttons never are.
 - The app at most doubles the size of a tiny picture, so it does not turn blurry.
 - The app works on its own copy, so moving or deleting the photo afterwards changes nothing.
+
+</details>
+
+<details>
+<summary><b>The rules for B-roll</b></summary>
+
+- A visual belongs to spoken words, as a photo does. It starts with the first and leaves with the last.
+- One shows at a time. Photos you placed come first, then the B-roll you placed yourself, then what the app suggested. The list says when one is left out for that.
+- A card goes above your head when there is room, and otherwise fills the screen on a dark ground. It does not cover your face, the captions or the buttons on the right.
+- Your own picture or clip fills the screen, or with **Swap** is shown whole and smaller. The sound of a clip is not used.
+- The suggestions come from fixed rules, not from an AI, so a short or very plain talk gets few of them.
+- Your own files are not copied, so leave them where they are until the video is made.
 
 </details>
 
@@ -132,7 +147,7 @@ The window decides nothing about video. It starts the engine as a separate proce
 
 ## Tested
 
-What was measured for version 0.6.0, on real phone clips and on made-up ones. Rows that name an older version were measured then and not again:
+What was measured for version 0.7.0, on real phone clips and on made-up ones. Rows that name an older version were measured then and not again:
 
 | | |
 |---|---|
@@ -142,6 +157,7 @@ What was measured for version 0.6.0, on real phone clips and on made-up ones. Ro
 | **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card (0.2.0) |
 | **Same as before** | (0.4.0; the engine and the layout did not change since) Two exports with five photos that nobody dragged match 0.3.1 byte for byte. Five without photos, with all three looks and both cut styles, matched 0.2.0 and 0.3.0 (0.3.1) |
 | **Music** | Under one 37 second clip the songs were 14 dB (two test tones and a real song) and 16 dB (a very soft song) below the voice. Length and picture stayed exactly the same. Without a song, exports of two clips match 0.5.0 byte for byte. Checked in the window on Windows: changing songs while others still download, two videos with different songs, own songs from MP3 with a cover, WAV, FLAC, OGG, AIFF, M4A and a video, no internet, damaged and missing files. Not yet tried on a Mac (0.6.0) |
+| **B-roll** | Switched off, exports of three clips match 0.6.0 byte for byte, with and without a song. Checked in the window on Windows with upright and landscape clips: suggestions, swap, remove, put back, a new card, own picture, own clip and a damaged file, together with a title, a photo and a song. Not yet tried on a Mac (0.7.0) |
 | **Dragged photos** | (0.4.0) Tall, wide and see-through photos, dragged and resized with the mouse on an upright and a landscape video: in the export every edge was within 1 pixel of its planned place, and within 3 of what the window showed, on a 1080p picture |
 | **Preview** | Once the pauses are cut, title and captions sit within 4 pixels of the export on a 1080 wide picture: the three clips in all three looks, four moments each (0.3.1) |
 | **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC (0.3.1) |

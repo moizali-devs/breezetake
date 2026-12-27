@@ -834,6 +834,28 @@ pub fn schedule(
     shown
 }
 
+/// Like [`schedule`], but what the person placed comes first: what the app suggested gives way to it.
+pub fn schedule_chosen(
+    visuals: &[(usize, usize)],
+    chosen: &[bool],
+    words: &[Word],
+    duration_us: i64,
+    busy: &[(i64, i64)],
+) -> Vec<Option<(i64, i64)>> {
+    let mut shown = vec![None; visuals.len()];
+    let mut busy = busy.to_vec();
+    for turn in [true, false] {
+        let these: Vec<usize> = (0..visuals.len()).filter(|&i| chosen[i] == turn).collect();
+        let on: Vec<(usize, usize)> = these.iter().map(|&i| visuals[i]).collect();
+        let times = schedule(&on, words, duration_us, &busy);
+        busy.extend(times.iter().flatten());
+        for (i, time) in these.into_iter().zip(times) {
+            shown[i] = time;
+        }
+    }
+    shown
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -899,7 +921,8 @@ pub(crate) mod tests {
         assert_eq!(number("It is a $3.2 billion market.").unwrap(), "$3.2B Market");
         assert_eq!(number("sending 600K letters a day for shops").unwrap(), "600K Letters a day");
         assert_eq!(number("You lose 40 percent of it").unwrap().trim(), "40%");
-        for nothing in ["It is 2026 now", "near the top 10 up there", "grow from B1 to B2", "Step 12, go", "all of 5 things"]
+        for nothing in
+            ["It is 2026 now", "near the top 10 up there", "grow from B1 to B2", "Step 12, go", "all of 5 things"]
         {
             assert_eq!(number(nothing), None, "{nothing}");
         }
@@ -918,7 +941,10 @@ pub(crate) mod tests {
             items("Rake the dry leaves, add captions, add B-roll, and add music."),
             ["Rake the dry leaves", "Add captions", "Add B-roll", "Add music"]
         );
-        assert_eq!(items("I have my own shed, my own pond, my own hens."), ["My own shed", "My own pond", "My own hens"]);
+        assert_eq!(
+            items("I have my own shed, my own pond, my own hens."),
+            ["My own shed", "My own pond", "My own hens"]
+        );
         assert!(items("So, now, here we go, I guess.").is_empty());
         assert!(items("Yes, no, and that is that for today my friends.").is_empty());
     }
@@ -999,5 +1025,20 @@ pub(crate) mod tests {
         assert_eq!(all[1].unwrap().1, photo.0);
         assert_eq!(schedule(&[(20, 29)], &words, long, &[(words[21].start_us, long)]), [None]);
         assert_eq!(schedule(&[(70, 90)], &words, long, &[]), [None]);
+    }
+
+    #[test]
+    fn what_the_person_placed_comes_before_what_the_app_suggested() {
+        let words = said(&"word ".repeat(40));
+        let long = end(&words);
+        let alone = schedule(&[(4, 12)], &words, long, &[]);
+        let all = schedule_chosen(&[(2, 7), (4, 12), (6, 9)], &[false, true, false], &words, long, &[]);
+        assert_eq!(all[1], alone[0]);
+        let (start, stop) = all[1].unwrap();
+        assert!(all[0].is_none_or(|(_, b)| b <= start), "{all:?}");
+        assert!(all[2].is_none_or(|(a, _)| a >= stop), "{all:?}");
+        let none = [false; 3];
+        let on = [(0, 8), (4, 12), (20, 29)];
+        assert_eq!(schedule_chosen(&on, &none, &words, long, &[]), schedule(&on, &words, long, &[]));
     }
 }

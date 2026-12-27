@@ -495,6 +495,8 @@ pub fn find_faces(job: &Job, prepared: &Prepared, progress: Progress) -> Result<
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clipped {
     pub visual: Visual,
+    /// The person put it on its words, so it comes before what the app suggested.
+    pub chosen: bool,
     pub file: Option<PathBuf>,
 }
 
@@ -568,7 +570,8 @@ fn photo_times(prepared: &Prepared, photos: &[Placed]) -> Vec<(i64, i64)> {
 /// When each visual is on screen, or none when a photo leaves no time for it.
 pub fn broll_times(prepared: &Prepared, visuals: &[Clipped], photos: &[Placed]) -> Vec<Option<(i64, i64)>> {
     let on: Vec<(usize, usize)> = visuals.iter().map(|v| (v.visual.from, v.visual.to)).collect();
-    broll::schedule(&on, &prepared.words, prepared.duration_us, &photo_times(prepared, photos))
+    let chosen: Vec<bool> = visuals.iter().map(|v| v.chosen).collect();
+    broll::schedule_chosen(&on, &chosen, &prepared.words, prepared.duration_us, &photo_times(prepared, photos))
 }
 
 /// Puts the B-roll over the talk, under the captions and the title: a dark picture behind each card that fills the
@@ -584,6 +587,11 @@ fn add_broll(
 ) -> Result<()> {
     let canvas = stage.canvas;
     let still = json!({"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1});
+    let dark = |start: i64, long: i64| {
+        json!({"type": "addShape", "startUs": start, "durationUs": long, "kind": "rectangle",
+            "style": {"width": canvas.width, "height": canvas.height, "fill": cards::DARK, "strokeColor": cards::DARK,
+                "strokeWidth": 0}, "transform": still})
+    };
     let mut behind = Vec::new();
     let mut cards = Vec::new();
     let mut own = Vec::new();
@@ -606,13 +614,18 @@ fn add_broll(
                 long = long.min(number(&asset, "durationUs"));
             }
             let size = (number(&asset, "width").max(1), number(&asset, "height").max(1));
+            let above = stage.above(start).filter(|_| !design.full);
             let place = if design.full {
                 // All of the screen: what does not fit is cut off at two sides.
                 let (x, y) = (canvas.width as f64 / size.0 as f64, canvas.height as f64 / size.1 as f64);
                 json!({"x": 0, "y": 0, "scale": x.max(y) / x.min(y), "rotation": 0, "opacity": 1})
             } else {
-                let title = stage.title.as_ref().filter(|_| start < stage.title_until_us);
-                let at = look::photo(size, title, stage.caption_y, stage.look, canvas);
+                // Whole, above the speaker's head. Without room there it gets a dark picture behind it, as a card does.
+                let zone = above.unwrap_or(stage.zone(start));
+                let at = look::photo_between(size, (zone.top, zone.bottom), canvas);
+                if above.is_none() {
+                    behind.push(dark(start, long));
+                }
                 json!({"x": at.x - 0.5, "y": at.y - 0.5, "scale": at.scale, "rotation": 0, "opacity": 1})
             };
             own.push((asset["id"].clone(), start, long, place, design.full));
@@ -625,9 +638,7 @@ fn add_broll(
         let (scene, transform) =
             cards::scene(&content, full, words, (start, long), above.unwrap_or(stage.zone(start)), canvas);
         if full {
-            behind.push(json!({"type": "addShape", "startUs": start, "durationUs": long, "kind": "rectangle",
-                "style": {"width": canvas.width, "height": canvas.height, "fill": cards::DARK, "strokeColor": cards::DARK,
-                    "strokeWidth": 0}, "transform": still}));
+            behind.push(dark(start, long));
         }
         cards.push(json!({"type": "addGraphic", "startUs": start, "durationUs": long, "scene": scene,
             "transform": transform}));
@@ -638,7 +649,9 @@ fn add_broll(
     }
     for (n, (asset, start, long, place, full)) in own.into_iter().enumerate() {
         let add = json!([{"type": "addOverlay", "assetId": asset, "startUs": start, "durationUs": long}]);
-        engine.call("apply_edits", json!({"run_id": run, "request_id": format!("own{n}"), "edits": add}))?;
+        // Some damaged files come in and are only turned down here.
+        let added = engine.call("apply_edits", json!({"run_id": run, "request_id": format!("own{n}"), "edits": add}));
+        added.map_err(|e| if e.contains("EDIT_REJECTED") { format!("BROLL_UNREADABLE: {e}") } else { e })?;
         let state = engine.call("get_state", json!({}))?;
         let is = |clip: &&Value| clip["content"]["assetId"] == asset && clip["startUs"] == start;
         let id = clips(&state).find(is).ok_or("TOOL_FAILED: the B-roll is missing")?["id"].clone();
