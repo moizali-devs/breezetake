@@ -31,6 +31,8 @@ pub struct Settings {
     /// The title leaves after five seconds instead of staying.
     pub title_fades: bool,
     pub check_words: bool,
+    /// Cards, drawings and own pictures come in over the talk.
+    pub broll: bool,
     /// Names and words speech recognition should know.
     pub words: Vec<String>,
     /// Where finished videos go.
@@ -48,6 +50,7 @@ impl Default for Settings {
             look: Look::Classic,
             title_fades: false,
             check_words: false,
+            broll: false,
             words: ["TikTok Shop", "GMV", "creators", "affiliate", "commissions", "retainers"]
                 .map(String::from)
                 .to_vec(),
@@ -116,7 +119,15 @@ mod tests {
         let now = Settings::load(&file, "y".into());
         let words = vec!["GMV".to_owned(), "Glow Serum".to_owned()];
         let folder = "x".into();
-        let is = Settings { cuts: Cuts::Tight, look: Look::Box, title_fades: true, check_words: true, words, folder };
+        let is = Settings {
+            cuts: Cuts::Tight,
+            look: Look::Box,
+            title_fades: true,
+            check_words: true,
+            broll: false,
+            words,
+            folder,
+        };
         assert_eq!(now, is);
         std::fs::remove_file(file).unwrap();
     }

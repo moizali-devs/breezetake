@@ -1,0 +1,1003 @@
+//! B-roll: which pictures and cards come in over the talk, on which words, and what they say. Everything is read from
+//! the transcript with plain rules, so it works offline and never says a thing the speaker did not say.
+use serde::{Deserialize, Serialize};
+
+use crate::Word;
+
+/// What a visual is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    /// "2. Captions", as it is announced.
+    Step,
+    /// Every step so far, numbered.
+    Steps,
+    /// The things the speaker lists, each as it is said.
+    List,
+    /// What is said, large, with its key words marked.
+    Words,
+    /// The whole sentence on paper, with this part of it marked.
+    Quote,
+    /// A number that counts up, and what it counts.
+    Number,
+    /// What not to do, struck out.
+    Not,
+    /// A question.
+    Question,
+    /// A small drawing that draws itself, and its word.
+    Drawing,
+    /// The person's own picture or clip.
+    Own,
+}
+
+/// What a visual looks like: its kind, and whether it fills the screen or leaves the speaker visible below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Design {
+    pub kind: Kind,
+    pub full: bool,
+}
+
+const fn full(kind: Kind) -> Design {
+    Design { kind, full: true }
+}
+
+const fn over(kind: Kind) -> Design {
+    Design { kind, full: false }
+}
+
+/// A visual on its words: it comes in on the first and leaves with the last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Visual {
+    pub from: usize,
+    pub to: usize,
+    pub design: Design,
+}
+
+/// A piece of text and the word it comes in on. None is there from the start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub text: String,
+    pub at: Option<usize>,
+}
+
+/// What a card shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Step {
+        text: String,
+    },
+    /// Numbered from 1.
+    List {
+        items: Vec<Item>,
+    },
+    /// The words `from..=to`, those in `keys` marked.
+    Words {
+        from: usize,
+        to: usize,
+        keys: Vec<usize>,
+    },
+    Quote {
+        from: usize,
+        to: usize,
+        keys: Vec<usize>,
+    },
+    Question {
+        from: usize,
+        to: usize,
+        keys: Vec<usize>,
+    },
+    Number {
+        value: Amount,
+        label: String,
+        at: usize,
+    },
+    Not {
+        tag: String,
+        text: String,
+        done: usize,
+    },
+    Drawing {
+        drawing: &'static Drawing,
+        text: String,
+    },
+}
+
+/// A number as it is written: "$5.1 billion".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Amount {
+    pub prefix: String,
+    pub value: f64,
+    pub decimals: usize,
+    pub suffix: String,
+}
+
+/// A drawing in lines, in a box of 100 by 100.
+#[derive(Debug, PartialEq)]
+pub struct Drawing {
+    pub path: &'static str,
+    words: &'static [&'static str],
+}
+
+/// A visual on screen for less than this is a flash.
+pub const SHORTEST_US: i64 = 1_200_000;
+/// What a proposed one gets at least.
+const LEAST_US: i64 = 1_600_000;
+/// The first moments belong to the speaker and the title.
+const FIRST_US: i64 = 1_900_000;
+/// So does the goodbye.
+const LAST_US: i64 = 1_200_000;
+/// A silence this long ends a phrase also without a comma.
+const PAUSE_US: i64 = 600_000;
+/// The most words on one card.
+const PHRASE: usize = 9;
+
+#[rustfmt::skip]
+static DRAWINGS: [Drawing; 18] = [
+    Drawing { path: "M50 6 A44 44 0 1 1 49.9 6 Z M64 36 C61 27 38 26 37 39 C36 52 65 48 64 62 C63 75 38 74 35 64 M50 20 V80",
+        words: &["money", "cash", "dollar", "dollars", "broke", "profit", "profits", "profitable", "commission", "commissions", "retainer", "retainers", "paid", "revenue", "income", "salary", "price", "budget", "expensive", "cheap", "gmv", "sales"] },
+    Drawing { path: "M10 8 V90 H94 M22 72 L42 50 L58 62 L88 24 M68 22 H89 V43",
+        words: &["grow", "grows", "growing", "growth", "increase", "results", "success", "views", "scale", "level", "levels", "higher", "trajectory", "progress", "winners"] },
+    Drawing { path: "M50 6 A44 44 0 1 1 49.9 6 Z M50 24 V52 L68 64",
+        words: &["hour", "hours", "minute", "minutes", "seconds", "late", "clock", "quick", "quickly", "fast"] },
+    Drawing { path: "M12 18 H88 V90 H12 Z M12 40 H88 M32 8 V28 M68 8 V28 M36 64 L47 75 L66 54",
+        words: &["week", "weeks", "month", "months", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "schedule", "daily", "calendar"] },
+    Drawing { path: "M50 88 C8 58 4 36 16 22 C28 10 45 16 50 32 C55 16 72 10 84 22 C96 36 92 58 50 88 Z",
+        words: &["love", "heart", "relationship", "girlfriend", "boyfriend", "feelings", "emotions"] },
+    Drawing { path: "M32 5 H68 A8 8 0 0 1 76 13 V87 A8 8 0 0 1 68 95 H32 A8 8 0 0 1 24 87 V13 A8 8 0 0 1 32 5 Z M43 83 H57",
+        words: &["phone", "app", "apps", "scroll", "scrolling", "text", "call", "social"] },
+    Drawing { path: "M8 26 H30 L38 14 H62 L70 26 H92 V84 H8 Z M50 36 A18 18 0 1 1 49.9 36 Z",
+        words: &["camera", "photo", "photos", "film", "filming", "content", "setup", "light"] },
+    Drawing { path: "M50 10 A19 19 0 1 1 49.9 10 Z M12 92 C12 58 88 58 88 92",
+        words: &["yourself", "themselves", "myself", "alone", "speaker", "boss"] },
+    Drawing { path: "M34 16 A15 15 0 1 1 33.9 16 Z M6 86 C6 54 62 54 62 86 M64 18 A14 14 0 0 1 66 45 M72 56 C88 58 94 70 94 86",
+        words: &["people", "creators", "creator", "friends", "team", "everyone", "customers", "audience", "followers", "community", "nobody", "family"] },
+    Drawing { path: "M36 72 C36 58 22 54 22 36 A28 28 0 0 1 78 36 C78 54 64 58 64 72 Z M38 82 H62 M43 92 H57",
+        words: &["idea", "ideas", "learn", "learned", "lesson", "tip", "secret", "psychology", "feedback", "course"] },
+    Drawing { path: "M8 48 L50 12 L92 48 M20 40 V88 H80 V40 M42 88 V62 H58 V88",
+        words: &["home", "house", "apartment", "rent"] },
+    Drawing { path: "M4 12 H18 L32 64 H80 L92 26 H22 M38 76 A7 7 0 1 1 37.9 76 Z M73 76 A7 7 0 1 1 72.9 76 Z",
+        words: &["shop", "buy", "buying", "store", "cart", "order", "orders", "checkout"] },
+    Drawing { path: "M10 34 H90 V52 H10 Z M16 52 V92 H84 V52 M50 34 V92 M50 34 C20 34 22 6 36 10 C46 13 50 34 50 34 C50 34 54 13 64 10 C78 6 80 34 50 34",
+        words: &["gift", "gifts", "giveaway", "giveaways", "incentive", "incentives", "free", "bonus"] },
+    Drawing { path: "M12 12 H88 V88 H12 Z M40 32 L70 50 L40 68 Z",
+        words: &["video", "videos", "youtube", "watch", "watching", "clip", "clips", "channel"] },
+    Drawing { path: "M50 6 L63 36 L95 39 L71 60 L78 92 L50 75 L22 92 L29 60 L5 39 L37 36 Z",
+        words: &["best", "star", "favorite", "favourite", "famous", "number-one", "winner", "achievement", "incredible"] },
+    Drawing { path: "M50 8 L90 28 V72 L50 92 L10 72 V28 Z M10 28 L50 48 L90 28 M50 48 V92",
+        words: &["product", "products", "box", "package", "shipping", "sample", "samples", "brand", "brands"] },
+    Drawing { path: "M50 6 A44 44 0 1 1 49.9 6 Z M50 27 A23 23 0 1 1 49.9 27 Z M50 46 A4 4 0 1 1 49.9 46 Z",
+        words: &["goal", "goals", "focus", "target", "niche", "purpose", "moment", "moments"] },
+    Drawing { path: "M14 14 H70 A12 12 0 0 1 82 26 V90 H26 A12 12 0 0 1 14 78 Z M30 36 H64 M30 52 H64 M30 68 H50",
+        words: &["book", "write", "wrote", "read", "journal", "journaling", "notes", "script", "story"] },
+];
+
+/// Words that carry no meaning of their own.
+#[rustfmt::skip]
+const SMALL: [&str; 143] = [
+    "a", "an", "the", "and", "or", "but", "so", "if", "then", "than", "that", "this", "these", "those", "there", "here",
+    "i", "i'm", "i've", "i'd", "i'll", "you", "you're", "you've", "your", "yours", "we", "we're", "our", "us", "he", "she", "it", "it's",
+    "its", "they", "they're", "them", "their", "my", "me", "his", "her", "is", "are", "was", "were", "be", "been", "being", "am",
+    "do", "does", "did", "don't", "doesn't", "didn't", "have", "has", "had", "having", "will", "would", "can", "can't", "could", "should",
+    "to", "of", "in", "on", "at", "for", "from", "with", "without", "by", "as", "into", "about", "over", "out", "up", "down", "off",
+    "not", "no", "just", "very", "really", "even", "also", "only", "more", "most", "much", "many", "some", "any", "all", "every",
+    "what", "when", "where", "who", "why", "how", "which", "because", "while", "now", "well", "like", "that's", "what's", "get", "got",
+    "go", "going", "gonna", "want", "wanna", "make", "it'll", "actually", "kind", "thing",
+    "called", "quite", "there's", "maybe", "probably", "hopefully", "potentially", "literally", "lot", "thought", "think", "something", "anything", "actual", "too", "again",
+];
+
+/// Words a card can break before.
+const JOINS: [&str; 14] =
+    ["and", "but", "because", "so", "that", "when", "if", "who", "or", "where", "while", "which", "until", "than"];
+
+/// "Monday, August 12th, 2024" is a date and no list.
+const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+/// Captions repeat what is said; a card does not have to shout it.
+const RUDE: [&str; 9] = ["fuck", "fucking", "fucked", "shit", "shitty", "bitch", "ass", "asshole", "bullshit"];
+
+const COUNT: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+/// The word without capitals and the marks around it.
+fn plain(text: &str) -> String {
+    text.replace('\u{2019}', "'").trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+}
+
+fn is_small(word: &Word) -> bool {
+    let word = plain(&word.text);
+    word.is_empty() || SMALL.contains(&word.as_str())
+}
+
+/// The mark that ends the word, a space for none.
+fn mark(word: &Word) -> char {
+    let end = word.text.trim_end_matches(['"', '\'', ')', '\u{201d}', '\u{2019}']).chars().last().unwrap_or(' ');
+    if matches!(end, '.' | '?' | '!' | ',' | ';' | ':' | '\u{2026}' | '\u{2014}' | '\u{2013}') { end } else { ' ' }
+}
+
+fn ends_sentence(word: &Word) -> bool {
+    matches!(mark(word), '.' | '?' | '!' | '\u{2026}')
+}
+
+/// The words as a card shows them: no comma or full stop at the end, a capital at the start.
+fn text(words: &[Word]) -> String {
+    let all: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    capital(all.join(" ").trim_end_matches(['.', ',', ';', ':', '\u{2026}']))
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// The first and last word of the sentence `at` is in.
+fn sentence(words: &[Word], at: usize) -> (usize, usize) {
+    let from = (0..at).rev().find(|&i| ends_sentence(&words[i])).map_or(0, |i| i + 1);
+    let to = (at..words.len()).find(|&i| ends_sentence(&words[i])).unwrap_or(words.len() - 1);
+    (from, to)
+}
+
+/// A number the speaker counts with at the start of a step: "Number two, …", "Step 3: …", "Second, …", "Four, …"
+/// after three. Returns the number and the first word after it.
+fn ordinal(words: &[Word], at: usize, last: usize) -> Option<(usize, usize)> {
+    if at > 0 && mark(&words[at - 1]) == ' ' && words[at].start_us - words[at - 1].end_us < PAUSE_US {
+        return None;
+    }
+    let count = |i: usize| -> Option<usize> {
+        let word = plain(&words.get(i)?.text);
+        let named = COUNT.iter().position(|n| *n == word).map(|n| n + 1);
+        named.or_else(|| word.parse().ok()).filter(|n| (1..=20).contains(n) && mark(&words[i]) != ' ')
+    };
+    let first = plain(&words[at].text);
+    if ["number", "step", "tip", "part", "reason", "rule", "point"].contains(&first.as_str())
+        && let Some(n) = count(at + 1)
+    {
+        return Some((n, at + 2));
+    }
+    let named = [["first", "firstly"], ["second", "secondly"], ["third", "thirdly"], ["fourth", "fourthly"]];
+    if mark(&words[at]) == ','
+        && let Some(n) = named.iter().position(|names| names.contains(&first.as_str()))
+    {
+        return Some((n + 1, at + 1));
+    }
+    let counts_on = last > 0 && (at == 0 || ends_sentence(&words[at - 1]));
+    count(at).filter(|n| counts_on && *n == last + 1).map(|n| (n, at + 1))
+}
+
+/// A step: its number, its first word, the words that name it.
+#[derive(Clone, Debug, PartialEq)]
+struct StepAt {
+    number: usize,
+    at: usize,
+    from: usize,
+    to: usize,
+}
+
+/// The steps of the video, in order: 1, 2, 3 and so on. A number said out of order is no step.
+fn steps(words: &[Word]) -> Vec<StepAt> {
+    let mut found: Vec<StepAt> = Vec::new();
+    for at in 0..words.len() {
+        let last = found.last().map_or(0, |step| step.number);
+        let Some((number, next)) = ordinal(words, at, last) else { continue };
+        if number != last + 1 {
+            continue;
+        }
+        if let Some((from, to)) = name(words, next) {
+            found.push(StepAt { number, at, from, to });
+        }
+    }
+    if found.len() > 1 { found } else { Vec::new() }
+}
+
+/// The words that name what starts at `at`: "they believe in their garden" is "believe in their garden".
+fn name(words: &[Word], at: usize) -> Option<(usize, usize)> {
+    let mut to = (at..words.len()).find(|&i| mark(&words[i]) != ' ').or_else(|| words.len().checked_sub(1))?;
+    let mut from = at;
+    let lead = |i: usize| {
+        let word = plain(&words[i].text);
+        [
+            "they", "you", "we", "i", "it's", "is", "want", "need", "have", "has", "to", "the", "a", "an", "and",
+            "then", "you're", "your", "just",
+        ]
+        .contains(&word.as_str())
+    };
+    while from < to && lead(from) {
+        from += 1;
+    }
+    if to + 1 - from > 5 {
+        let join = (from + 2..=to).find(|&i| JOINS.contains(&plain(&words[i].text).as_str()));
+        to = join.map_or(to, |i| i - 1);
+        if to + 1 - from > 6 {
+            to = from + 4;
+        }
+        while to > from && is_small(&words[to]) {
+            to -= 1;
+        }
+    }
+    (from < words.len() && !(from == to && is_small(&words[from]))).then_some((from, to))
+}
+
+/// The things of a list within `from..=to`: at least three short ones between commas.
+fn listed(words: &[Word], from: usize, to: usize) -> Vec<(usize, usize)> {
+    let mut pieces = Vec::new();
+    let mut start = from;
+    for (i, word) in words.iter().enumerate().take(to + 1).skip(from) {
+        if mark(word) != ' ' || i == to {
+            pieces.push((start, i));
+            start = i + 1;
+        }
+    }
+    let mut best: Vec<(usize, usize)> = Vec::new();
+    let mut run: Vec<(usize, usize)> = Vec::new();
+    for (n, (from, to)) in pieces.iter().copied().enumerate() {
+        let mut start = from;
+        while start < to && ["and", "or", "then", "but"].contains(&plain(&words[start].text).as_str()) {
+            start += 1;
+        }
+        // "I have my own apartment, …": the list begins after the verb.
+        if run.is_empty() {
+            let verb = (start..to.min(start + 3)).find(|&i| {
+                ["have", "need", "want", "with", "sell", "like", "are", "got", "is"]
+                    .contains(&plain(&words[i].text).as_str())
+            });
+            start = verb.map_or(start, |verb| verb + 1);
+        }
+        let short = to + 1 - start <= 5
+            && !DAYS.contains(&plain(&words[start].text).as_str())
+            && (start..=to).any(|i| !is_small(&words[i]));
+        let known = run.iter().any(|(a, b)| text(&words[*a..=*b]) == text(&words[start..=to]));
+        if short && !known {
+            run.push((start, to));
+        }
+        if !short || known || n + 1 == pieces.len() {
+            if run.len() > best.len() {
+                best = std::mem::take(&mut run);
+            }
+            run.clear();
+            if short && known {
+                run.push((start, to));
+            }
+        }
+    }
+    if (3..=6).contains(&best.len()) { best } else { Vec::new() }
+}
+
+/// The first number worth a card within `from..=to`, and the words that say it.
+fn amount(words: &[Word], from: usize, to: usize) -> Option<(Amount, usize, usize)> {
+    (from..=to).find_map(|at| {
+        let before = at.checked_sub(1).map(|i| plain(&words[i].text)).unwrap_or_default();
+        const NAMES: [&str; 20] = [
+            "number",
+            "step",
+            "day",
+            "part",
+            "tip",
+            "top",
+            "in",
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+            "since",
+        ];
+        let mut amount = parse(&words[at].text)?;
+        let mut last = at;
+        if let Some(next) = words.get(at + 1).filter(|_| at < to && mark(&words[at]) == ' ') {
+            let more = match plain(&next.text).as_str() {
+                "percent" => "%",
+                "thousand" => "K",
+                "million" => "M",
+                "billion" => "B",
+                "grand" => "K",
+                _ => "",
+            };
+            if !more.is_empty() && amount.suffix.is_empty() {
+                amount.suffix = more.into();
+                last += 1;
+            }
+        }
+        let bare = amount.prefix.is_empty() && amount.suffix.is_empty();
+        let year = bare && !words[at].text.contains(',') && (1900.0..2100.0).contains(&amount.value);
+        let fits = !year && !(bare && (amount.value < 10.0 || NAMES.contains(&before.as_str())));
+        fits.then_some((amount, at, last))
+    })
+}
+
+fn parse(word: &str) -> Option<Amount> {
+    let word = word.trim_end_matches(['.', ',', '?', '!', ';', ':']).trim_start_matches(['(', '"']);
+    let prefix: String = word.chars().take_while(|c| "$\u{a3}\u{20ac}".contains(*c)).collect();
+    let rest = &word[prefix.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || ".,".contains(*c)).collect();
+    let suffix = &rest[digits.len()..];
+    let known = ["", "%", "+", "x", "X", "k", "K", "m", "M", "b", "B"];
+    if !digits.starts_with(|c: char| c.is_ascii_digit()) || !known.contains(&suffix) {
+        return None;
+    }
+    let number = digits.replace(',', "");
+    let decimals = number.split_once('.').map_or(0, |(_, after)| after.len());
+    let value: f64 = number.parse().ok()?;
+    (value < 1e12 && decimals <= 3).then(|| Amount {
+        prefix,
+        value,
+        decimals,
+        suffix: suffix.to_uppercase().replace('X', "x"),
+    })
+}
+
+/// What a number counts: the few words after it.
+fn counted(words: &[Word], at: usize, to: usize) -> String {
+    let mut last = at;
+    while last < to && last < at + 4 && mark(&words[last]) == ' ' {
+        let next = plain(&words[last + 1].text);
+        if last > at && (JOINS.contains(&next.as_str()) || ["you", "i", "they", "we", "for"].contains(&next.as_str())) {
+            break;
+        }
+        last += 1;
+    }
+    while last > at && is_small(&words[last]) {
+        last -= 1;
+    }
+    if last == at { String::new() } else { text(&words[at + 1..=last]) }
+}
+
+/// What not to do within `from..=to`: the word that says no, and what it says no to.
+fn negated(words: &[Word], from: usize, to: usize) -> Option<(&'static str, usize, usize)> {
+    (from..to).find_map(|at| {
+        let tag = match plain(&words[at].text).as_str() {
+            "don't" | "dont" | "never" if at == from || mark(&words[at - 1]) != ' ' || is_small(&words[at - 1]) => {
+                let own =
+                    at == from || ["so", "and", "but", "please", "just"].contains(&plain(&words[at - 1].text).as_str());
+                if !own {
+                    return None;
+                }
+                if plain(&words[at].text) == "never" { "Never" } else { "Don't" }
+            }
+            "not" | "isn't" | "aren't" => "Not",
+            "stop" if at == from => "Stop",
+            _ => return None,
+        };
+        let next = plain(&words[at + 1].text);
+        let mut end = (at + 1..=to).find(|&i| mark(&words[i]) != ' ').unwrap_or(to);
+        if let Some(join) =
+            (at + 3..=end).find(|&i| ["and", "but", "because", "so"].contains(&plain(&words[i].text).as_str()))
+        {
+            end = join - 1;
+        }
+        let more = ["only", "just", "even", "really", "sure", "to", "that", "forget", "worry", "actually"];
+        // "It is never so simple as …" says nothing by itself.
+        while end > at && mark(&words[end]) == ' ' && is_small(&words[end]) {
+            end -= 1;
+        }
+        let enough = end >= at + 3 && end <= at + PHRASE && !more.contains(&next.as_str());
+        (enough && (at + 1..=end).any(|i| !is_small(&words[i]))).then_some((tag, at + 1, end))
+    })
+}
+
+/// The words that matter most within `from..=to`, one to three next to each other.
+fn keys(words: &[Word], from: usize, to: usize) -> Vec<usize> {
+    let weight = |i: usize| -> f64 {
+        let word = &words[i];
+        if is_small(word) {
+            return 0.0;
+        }
+        let plain = plain(&word.text);
+        let first = i == 0 || ends_sentence(&words[i - 1]);
+        let named = !first && word.text.starts_with(char::is_uppercase);
+        let mut weight = 1.0 + plain.chars().count().min(11) as f64 / 11.0;
+        if plain.contains(|c: char| c.is_ascii_digit()) || named {
+            weight += 1.2;
+        }
+        if DRAWINGS.iter().any(|d| d.words.contains(&plain.as_str())) {
+            weight += 0.7;
+        }
+        // What a sentence ends on is usually what it is about.
+        if i == to || mark(word) != ' ' { weight + 0.4 } else { weight }
+    };
+    let Some(top) = (from..=to).max_by(|a, b| weight(*a).total_cmp(&weight(*b))).filter(|i| weight(*i) > 0.0) else {
+        return Vec::new();
+    };
+    let (mut first, mut last) = (top, top);
+    if first > from && weight(first - 1) >= 1.4 && mark(&words[first - 1]) == ' ' {
+        first -= 1;
+    }
+    if last < to && last - first < 2 && weight(last + 1) >= 1.4 && mark(&words[last]) == ' ' {
+        last += 1;
+    }
+    (first..=last).collect()
+}
+
+/// The first word within `from..=to` there is a drawing for.
+fn drawn(words: &[Word], from: usize, to: usize) -> Option<(&'static Drawing, usize)> {
+    (from..=to).find_map(|i| {
+        let word = plain(&words[i].text);
+        DRAWINGS.iter().find(|drawing| drawing.words.contains(&word.as_str())).map(|drawing| (drawing, i))
+    })
+}
+
+/// The last word of `from..=to` before the start of a next sentence or the scrap after a comma.
+fn end_of(words: &[Word], from: usize, to: usize) -> usize {
+    let last = |ends: fn(&Word) -> bool| (from + 2..to).rev().find(|&i| ends(&words[i]));
+    if mark(&words[to]) != ' ' {
+        return to;
+    }
+    last(ends_sentence).or_else(|| last(|word| mark(word) != ' ').filter(|i| to - i <= 2)).unwrap_or(to)
+}
+
+/// The last word a card shows of `from..=to`, without small words a sentence does not end with: "… gardeners stick to".
+fn whole(words: &[Word], from: usize, to: usize) -> usize {
+    let end = end_of(words, from, to);
+    if mark(&words[end]) != ' ' {
+        return end;
+    }
+    (from + 2..=end).rev().find(|&i| !is_small(&words[i])).unwrap_or(end)
+}
+
+/// The word with those around it that belong to it: "taller trees".
+fn around(words: &[Word], at: usize, from: usize, to: usize) -> (usize, usize) {
+    let (mut first, mut last) = (at, at);
+    while first > from && at - first < 2 && !is_small(&words[first - 1]) && mark(&words[first - 1]) == ' ' {
+        first -= 1;
+    }
+    while last < to && last - first < 2 && !is_small(&words[last + 1]) && mark(&words[last]) == ' ' {
+        last += 1;
+    }
+    (first, last)
+}
+
+/// What a card of this kind shows for these words, or none if they are nothing for it.
+pub fn content(kind: Kind, words: &[Word], from: usize, to: usize) -> Option<Content> {
+    if from > to || to >= words.len() {
+        return None;
+    }
+    match kind {
+        Kind::Step => {
+            let step = steps(words).into_iter().find(|step| (from..=to).contains(&step.at))?;
+            Some(Content::Step { text: format!("{}. {}", step.number, text(&words[step.from..=step.to])) })
+        }
+        Kind::Steps => {
+            let steps = steps(words);
+            let now = steps.iter().position(|step| (from..=to).contains(&step.at)).filter(|now| *now > 0)?;
+            let items = steps[now.saturating_sub(5)..=now].iter();
+            // Only a list from the start can be numbered from 1.
+            (now < 6).then(|| Content::List {
+                items: items
+                    .map(|s| Item { text: text(&words[s.from..=s.to]), at: (s.at >= from).then_some(s.from) })
+                    .collect(),
+            })
+        }
+        Kind::List => {
+            let items = listed(words, from, to);
+            let item = |(a, b): &(usize, usize)| Item { text: text(&words[*a..=*b]), at: Some(*a) };
+            (!items.is_empty()).then(|| Content::List { items: items.iter().map(item).collect() })
+        }
+        Kind::Words => {
+            let to = whole(words, from, to);
+            let keys = keys(words, from, to);
+            (to - from < 14 && !keys.is_empty()).then_some(Content::Words { from, to, keys })
+        }
+        Kind::Quote => {
+            let to = end_of(words, from, to);
+            let (mut first, mut last) = sentence(words, from);
+            last = last.max(to);
+            // A long sentence is shown from this part on.
+            if last - first > 26 {
+                first = from;
+                last = last.min(first + 24).max(to);
+            }
+            let marked = to.min(from + PHRASE);
+            let rude = words[first..=last].iter().any(|word| RUDE.contains(&plain(&word.text).as_str()));
+            (last - first >= 7 && last - first <= 40 && !rude).then(|| Content::Quote {
+                from: first,
+                to: last,
+                keys: (from..=marked).collect(),
+            })
+        }
+        Kind::Question => {
+            let asked = (from..=to).find(|&i| mark(&words[i]) == '?')?;
+            let first = sentence(words, asked).0.max(asked.saturating_sub(11));
+            (asked - first >= 2).then(|| Content::Question { from: first, to: asked, keys: keys(words, first, asked) })
+        }
+        Kind::Number => {
+            let (value, at, last) = amount(words, from, to)?;
+            // "They never grow 20 roses": the number alone would say the opposite.
+            if words[from..at]
+                .iter()
+                .any(|w| ["not", "never", "no"].contains(&plain(&w.text).as_str()) || plain(&w.text).ends_with("n't"))
+            {
+                return None;
+            }
+            let label = counted(words, last, to);
+            let bare = value.prefix.is_empty() && value.suffix.is_empty();
+            let small = label.split(' ').next().is_none_or(|w| w.is_empty() || SMALL.contains(&plain(w).as_str()));
+            (!(bare && small)).then_some(Content::Number { value, label, at })
+        }
+        Kind::Not => {
+            let (tag, first, last) = negated(words, from, to)?;
+            Some(Content::Not { tag: tag.into(), text: text(&words[first..=last]), done: last })
+        }
+        Kind::Drawing => {
+            let (drawing, at) = drawn(words, from, to)?;
+            let (first, last) = around(words, at, from, to);
+            Some(Content::Drawing { drawing, text: text(&words[first..=last]) })
+        }
+        Kind::Own => None,
+    }
+}
+
+/// Every design these words can have, the best first.
+pub fn designs(words: &[Word], from: usize, to: usize) -> Vec<Design> {
+    const ALL: [Design; 12] = [
+        over(Kind::Step),
+        full(Kind::Steps),
+        full(Kind::Step),
+        full(Kind::List),
+        full(Kind::Number),
+        over(Kind::Number),
+        full(Kind::Not),
+        full(Kind::Question),
+        over(Kind::Drawing),
+        full(Kind::Drawing),
+        full(Kind::Words),
+        full(Kind::Quote),
+    ];
+    ALL.into_iter().filter(|design| content(design.kind, words, from, to).is_some()).collect()
+}
+
+/// Cuts the talk into phrases a card can hold: at sentences, commas and pauses, and before words like "because".
+fn phrases(words: &[Word]) -> Vec<(usize, usize)> {
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    while start < words.len() {
+        let end = sentence(words, start).1;
+        // The places this sentence can be cut after, best ones first when it has to be.
+        let breaks: Vec<usize> = (start..end)
+            .filter(|&i| {
+                mark(&words[i]) != ' '
+                    || words[i + 1].start_us - words[i].end_us > PAUSE_US
+                    || JOINS.contains(&plain(&words[i + 1].text).as_str())
+            })
+            .collect();
+        let mut from = start;
+        while end - from >= PHRASE {
+            // The last break that leaves neither side a scrap.
+            let cut = breaks.iter().copied().rfind(|&i| i >= from + 2 && i < from + PHRASE && end - i >= 2);
+            let cut = cut.unwrap_or_else(|| (from + PHRASE - 2).min(end - 2));
+            found.push((from, cut));
+            from = cut + 1;
+        }
+        found.push((from, end));
+        start = end + 1;
+    }
+    // "Now." and "That's it." go with what comes next.
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in found {
+        match joined.last_mut() {
+            Some(last) if last.1 - last.0 < 2 && to - last.0 < PHRASE => last.1 = to,
+            _ => joined.push((from, to)),
+        }
+    }
+    joined
+}
+
+/// A visual proposed for the words, with how much it wants to be there: 0 is a filler.
+struct Wish {
+    from: usize,
+    to: usize,
+    designs: Vec<Design>,
+    special: bool,
+}
+
+/// The visuals for a video: what the speaker counts, lists, numbers, warns of and asks gets its card, and between
+/// those a card or a drawing keeps something new coming every few seconds, with the speaker in between. `room` says
+/// whether there is room above the speaker's head at a time.
+pub fn propose(words: &[Word], duration_us: i64, room: impl Fn(i64) -> bool) -> Vec<Visual> {
+    let mut wishes: Vec<Wish> = Vec::new();
+    let steps = steps(words);
+    let mut taken = vec![false; words.len()];
+    for step in &steps {
+        let last = step.number == steps.len() && steps.len() > 2;
+        let kinds = if last { [full(Kind::Steps), over(Kind::Step)] } else { [over(Kind::Step), full(Kind::Steps)] };
+        let mut designs: Vec<Design> = kinds.into();
+        designs.push(full(Kind::Step));
+        wishes.push(Wish { from: step.at, to: step.to, designs, special: true });
+        taken[step.at..=step.to].fill(true);
+    }
+    let mut start = 0;
+    while start < words.len() {
+        let end = sentence(words, start).1;
+        let items = listed(words, start, end);
+        if let (Some(first), Some(last)) = (items.first(), items.last())
+            && !taken[first.0..=last.1].contains(&true)
+        {
+            wishes.push(Wish { from: first.0, to: last.1, designs: vec![full(Kind::List)], special: true });
+            taken[first.0..=last.1].fill(true);
+        }
+        start = end + 1;
+    }
+    for (from, to) in phrases(words) {
+        // What a step or a list left of the phrase.
+        let from = (from..=to).rev().find(|&i| taken[i]).map_or(from, |i| i + 1);
+        if from > to || to - from < 2 {
+            continue;
+        }
+        let designs = designs(words, from, to);
+        let special = [Kind::Number, Kind::Not, Kind::Question];
+        let special = designs.first().is_some_and(|design| special.contains(&design.kind));
+        if !designs.is_empty() {
+            wishes.push(Wish { from, to, designs, special });
+        }
+    }
+    wishes.retain(|wish| {
+        !words[wish.from..=wish.to].iter().any(|word| RUDE.contains(&plain(&word.text).as_str()))
+            && words[wish.from].start_us >= FIRST_US
+    });
+    wishes.sort_by_key(|wish| wish.from);
+
+    let mut chosen: Vec<Visual> = Vec::new();
+    // How long there was no face, and the kinds used last.
+    let mut covered_since = 0;
+    for (n, wish) in wishes.iter().enumerate() {
+        let start = words[wish.from].start_us;
+        let end = chosen.last().map_or(0, |last| leaves(words, last.to, duration_us));
+        if start < end {
+            continue;
+        }
+        let gap = start - end;
+        if gap > 700_000 {
+            covered_since = start;
+        }
+        let busy = start - covered_since;
+        // The speaker comes back at the latest after some seconds, unless there is something to count or list.
+        if !wish.special && busy > 4_000_000 {
+            continue;
+        }
+        let mut to = wish.to;
+        let next = wishes[n + 1..].iter().find(|next| next.special).map_or(words.len(), |next| next.from);
+        while leaves(words, to, duration_us) - start < LEAST_US && to + 1 < next.min(words.len()) {
+            to += 1;
+        }
+        let stays = leaves(words, to, duration_us) - start;
+        if stays < SHORTEST_US || start + stays > duration_us - LAST_US && !wish.special {
+            continue;
+        }
+        let recent =
+            |design: &Design, back: usize| chosen.iter().rev().take(back).any(|v| v.design.kind == design.kind);
+        let fits = |design: &&Design| {
+            (design.full || room(start)) && (to == wish.to || content(design.kind, words, wish.from, to).is_some())
+        };
+        // Something else than the last two, or at least than the last one.
+        let fitting: Vec<&Design> = wish.designs.iter().filter(fits).collect();
+        // A drawing is now over the talk and now has the screen for itself.
+        let small = chosen.iter().rev().find(|v| v.design.kind == Kind::Drawing).is_some_and(|v| !v.design.full);
+        let fitting: Vec<&Design> = match small && fitting.contains(&&full(Kind::Drawing)) {
+            true => fitting.into_iter().filter(|design| **design != over(Kind::Drawing)).collect(),
+            false => fitting,
+        };
+        let design = match wish.special {
+            true => fitting.first(),
+            false => (0..=2).rev().find_map(|back| fitting.iter().find(|design| !recent(design, back))),
+        };
+        if let Some(design) = design {
+            chosen.push(Visual { from: wish.from, to, design: **design });
+        }
+    }
+    chosen
+}
+
+/// When a visual that ends with this word leaves: with the next word, or a moment after the last one before a pause.
+pub fn leaves(words: &[Word], to: usize, duration_us: i64) -> i64 {
+    let end = words[to].end_us;
+    words.get(to + 1).map_or(duration_us, |next| next.start_us).clamp(end, end + 450_000).min(duration_us)
+}
+
+/// When each visual is on screen, in order. One at a time: it leaves when the next one comes. `busy` are the times
+/// that belong to photos: a visual gives way, and one of which less than [`SHORTEST_US`] would be left is not shown.
+pub fn schedule(
+    visuals: &[(usize, usize)],
+    words: &[Word],
+    duration_us: i64,
+    busy: &[(i64, i64)],
+) -> Vec<Option<(i64, i64)>> {
+    // Two frames early, as an editor would cut.
+    let start = |from: usize| (words[from].start_us - 60_000).max(0);
+    let mut order: Vec<usize> = (0..visuals.len()).filter(|&i| visuals[i].0 < words.len()).collect();
+    order.sort_by_key(|&i| visuals[i].0);
+    let mut shown = vec![None; visuals.len()];
+    for (n, &i) in order.iter().enumerate() {
+        let (from, to) = visuals[i];
+        let mut at = (start(from), leaves(words, to.clamp(from, words.len() - 1), duration_us) - 60_000);
+        if at.1 - at.0 < SHORTEST_US {
+            at.1 = (at.0 + SHORTEST_US).min(duration_us);
+        }
+        if let Some(next) = order.get(n + 1) {
+            at.1 = at.1.min(start(visuals[*next].0));
+        }
+        let mut pieces = vec![at];
+        for (from, to) in busy {
+            pieces = pieces
+                .iter()
+                .flat_map(|(a, b)| [(*a, (*b).min(*from)), ((*a).max(*to), *b)])
+                .filter(|(a, b)| a < b)
+                .collect();
+            pieces.dedup();
+        }
+        let whole = pieces.contains(&at);
+        let longest = pieces.into_iter().max_by_key(|(a, b)| b - a);
+        shown[i] = longest.filter(|(a, b)| b - a >= if whole { 400_000 } else { SHORTEST_US });
+    }
+    shown
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// The words of `text`, three a second, with a breath after each sentence.
+    pub(crate) fn said(text: &str) -> Vec<Word> {
+        let mut at = 0;
+        text.split_whitespace()
+            .map(|word| {
+                let start_us = at;
+                at += 330_000;
+                let end_us = at;
+                if word.ends_with(['.', '?', '!']) {
+                    at += 160_000;
+                }
+                Word { text: word.into(), start_us, end_us, sure: 1.0 }
+            })
+            .collect()
+    }
+
+    fn end(words: &[Word]) -> i64 {
+        words.last().unwrap().end_us
+    }
+
+    fn show(words: &[Word], visuals: &[Visual]) -> Vec<(Kind, bool, String)> {
+        visuals.iter().map(|v| (v.design.kind, v.design.full, text(&words[v.from..=v.to]))).collect()
+    }
+
+    const TIPS: &str = "Most people get their garden wrong in the first year. The ones who make it do these three \
+        things. Number one, they focus on soil and not just seeds. Good soil holds water for 48 hours and feeds the \
+        roots. Number two, they plan the whole season. They write down what grew, what failed, and what surprised \
+        them. Number three, you need to water early. Don't water in the hot afternoon sun. You lose 40% of it before \
+        it reaches a single root. So what will you plant first? You only need a pot, a window, and some patience. \
+        That is really all there is to it, so go out and start today.";
+
+    #[test]
+    fn steps_are_named_in_a_few_words() {
+        let words = said(TIPS);
+        let named: Vec<String> = steps(&words).iter().map(|s| text(&words[s.from..=s.to])).collect();
+        assert_eq!(named, ["Focus on soil", "Plan the whole season", "Water early"]);
+        let words =
+            said("Step one, raking the dry leaves. It is easy. Number two, captions. Fine. Four, no. Three, music.");
+        let named: Vec<(usize, String)> =
+            steps(&words).iter().map(|s| (s.number, text(&words[s.from..=s.to]))).collect();
+        assert_eq!(named, [(1, "Raking the dry leaves".into()), (2, "Captions".into()), (3, "Music".into())]);
+        // One number is no count, and "the number one seat" is no step.
+        assert!(steps(&said("Number one, listen to me now.")).is_empty());
+        assert!(steps(&said("She said the number one seat is taken. The number two spot, too.")).is_empty());
+    }
+
+    #[test]
+    fn numbers_are_read_as_they_are_written() {
+        let number = |text: &str| {
+            let words = said(text);
+            match content(Kind::Number, &words, 0, words.len() - 1) {
+                Some(Content::Number { value, label, .. }) => {
+                    Some(format!("{}{:.*}{} {label}", value.prefix, value.decimals, value.value, value.suffix))
+                }
+                _ => None,
+            }
+        };
+        assert_eq!(number("We planted over 5,000 gardens and more").unwrap(), "5000 Gardens");
+        assert_eq!(number("It is a $3.2 billion market.").unwrap(), "$3.2B Market");
+        assert_eq!(number("sending 600K letters a day for shops").unwrap(), "600K Letters a day");
+        assert_eq!(number("You lose 40 percent of it").unwrap().trim(), "40%");
+        for nothing in ["It is 2026 now", "near the top 10 up there", "grow from B1 to B2", "Step 12, go", "all of 5 things"]
+        {
+            assert_eq!(number(nothing), None, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn lists_come_item_by_item() {
+        let items = |text: &str| {
+            let words = said(text);
+            match content(Kind::List, &words, 0, words.len() - 1) {
+                Some(Content::List { items }) => items.into_iter().map(|item| item.text).collect(),
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(
+            items("Rake the dry leaves, add captions, add B-roll, and add music."),
+            ["Rake the dry leaves", "Add captions", "Add B-roll", "Add music"]
+        );
+        assert_eq!(items("I have my own shed, my own pond, my own hens."), ["My own shed", "My own pond", "My own hens"]);
+        assert!(items("So, now, here we go, I guess.").is_empty());
+        assert!(items("Yes, no, and that is that for today my friends.").is_empty());
+    }
+
+    #[test]
+    fn a_warning_is_struck_out_but_not_a_not_only() {
+        let not = |text: &str| {
+            let words = said(text);
+            match content(Kind::Not, &words, 0, words.len() - 1) {
+                Some(Content::Not { tag, text, .. }) => Some((tag, text)),
+                _ => None,
+            }
+        };
+        let said = |tag: &str, text: &str| Some((tag.to_owned(), text.to_owned()));
+        assert_eq!(not("Don't aim to win at the start."), said("Don't", "Aim to win at the start"));
+        assert_eq!(not("Gardens are not a quick scheme."), said("Not", "A quick scheme"));
+        assert_eq!(not("Focus on soil and not just seeds."), None);
+        assert_eq!(not("I don't know him."), None);
+    }
+
+    #[test]
+    fn something_new_comes_every_few_seconds() {
+        let words = said(TIPS);
+        let visuals = propose(&words, end(&words), |_| true);
+        let shown = show(&words, &visuals);
+        let kinds: Vec<Kind> = visuals.iter().map(|v| v.design.kind).collect();
+        for kind in [Kind::Step, Kind::Steps, Kind::Number, Kind::Not, Kind::Question, Kind::List] {
+            assert!(kinds.contains(&kind), "{kind:?} is missing: {shown:#?}");
+        }
+        assert!(words[visuals[0].from].start_us >= FIRST_US, "{shown:#?}");
+        let times: Vec<(usize, usize)> = visuals.iter().map(|v| (v.from, v.to)).collect();
+        let times: Vec<(i64, i64)> = schedule(&times, &words, end(&words), &[]).into_iter().flatten().collect();
+        assert_eq!(times.len(), visuals.len());
+        for pair in times.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "{times:?}");
+            assert!(pair[1].0 - pair[0].1 < 6_000_000, "nothing for long: {times:?} {shown:#?}");
+        }
+        assert!(times.iter().all(|(a, b)| b - a >= SHORTEST_US && b - a < 8_000_000), "{times:?}");
+        let covered: i64 = times.iter().map(|(a, b)| b - a).sum();
+        let share = covered as f64 / end(&words) as f64;
+        assert!((0.4..0.85).contains(&share), "{share}: {shown:#?}");
+        for pair in visuals.windows(2) {
+            assert!(pair[0].design != pair[1].design, "{shown:#?}");
+        }
+        // Without room above the head everything fills the screen.
+        assert!(propose(&words, end(&words), |_| false).iter().all(|v| v.design.full));
+    }
+
+    #[test]
+    fn every_proposal_has_something_to_show() {
+        for text in [
+            TIPS,
+            "Hi.",
+            "So yes. What the fuck is this? I love my new shit camera a lot, my friends.",
+            "a b c d e f g h i j k l m n o p q r s t u v w x y z",
+        ] {
+            let words = said(text);
+            for visual in propose(&words, end(&words), |_| true) {
+                assert!(content(visual.design.kind, &words, visual.from, visual.to).is_some(), "{visual:?}");
+                let rude = |w: &Word| RUDE.contains(&plain(&w.text).as_str());
+                assert!(!words[visual.from..=visual.to].iter().any(rude));
+            }
+            for (from, to) in phrases(&words) {
+                assert!(from <= to && to - from <= PHRASE);
+            }
+        }
+        assert!(propose(&[], 0, |_| true).is_empty());
+    }
+
+    #[test]
+    fn visuals_give_way_to_photos_and_to_the_next_one() {
+        let words = said(&"word ".repeat(40));
+        let long = end(&words);
+        let all = schedule(&[(0, 8), (4, 12), (20, 29)], &words, long, &[]);
+        assert_eq!(all[0].unwrap().1, all[1].unwrap().0);
+        let photo = (words[24].start_us, long);
+        let all = schedule(&[(0, 8), (20, 29)], &words, long, &[photo]);
+        assert_eq!(all[1].unwrap().1, photo.0);
+        assert_eq!(schedule(&[(20, 29)], &words, long, &[(words[21].start_us, long)]), [None]);
+        assert_eq!(schedule(&[(70, 90)], &words, long, &[]), [None]);
+    }
+}

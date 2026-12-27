@@ -123,6 +123,45 @@ fn pick_photos(handle: AppHandle, id: u64) {
     });
 }
 
+#[tauri::command]
+fn pick_broll(handle: AppHandle, id: u64) {
+    let picked = handle.clone();
+    let types: Vec<&str> = photos::TYPES.into_iter().chain(VIDEOS).collect();
+    handle.dialog().file().add_filter("Pictures and videos", &types).set_title("Choose pictures or videos").pick_files(
+        move |files| {
+            let paths: Vec<PathBuf> = files.into_iter().flatten().filter_map(|file| file.into_path().ok()).collect();
+            if !paths.is_empty() {
+                picked.state::<App>().queue.add_broll(id, paths);
+            }
+        },
+    );
+}
+
+#[tauri::command]
+fn add_broll_card(app: State<App>, id: u64) {
+    app.queue.add_broll(id, Vec::new());
+}
+
+#[tauri::command]
+fn place_broll(app: State<App>, id: u64, shot: u64, from: usize, to: usize) {
+    app.queue.place_broll(id, shot, from, to);
+}
+
+#[tauri::command]
+fn swap_broll(app: State<App>, id: u64, shot: u64) {
+    app.queue.swap_broll(id, shot);
+}
+
+#[tauri::command]
+fn turn_broll(app: State<App>, id: u64, shot: u64, on: bool) {
+    app.queue.turn_broll(id, shot, on);
+}
+
+#[tauri::command]
+fn broll_picture(app: State<App>, id: u64, shot: u64) -> Option<String> {
+    app.queue.broll_picture(id, shot)
+}
+
 #[tauri::command(async)]
 fn songs(app: State<App>) -> Rows {
     app.queue.songs()
@@ -551,6 +590,12 @@ fn main() {
             place_photo,
             move_photo,
             pick_photos,
+            pick_broll,
+            add_broll_card,
+            place_broll,
+            swap_broll,
+            turn_broll,
+            broll_picture,
             songs,
             check_songs,
             choosing_song,

@@ -245,6 +245,14 @@ pub struct PhotoPlace {
     pub scale: f64,
 }
 
+/// The heights a photo or a card may use, as shares of the picture's: under the title and above the captions.
+pub fn between(title: Option<&Title>, caption_y: f64, look: Look, canvas: Canvas) -> (f64, f64) {
+    let air = 26.0 / canvas.units_high();
+    let highest = if canvas.tall() { 0.115 } else { 0.05 };
+    let bottom = caption_y - caption_half(look, canvas) - air;
+    (title.map_or(highest, |title| title.y + title.height / 2.0 + air).min(bottom - 0.25), bottom)
+}
+
 /// Lays a photo of `size` pixels out in the middle, whole and in its own shape, as large as fits between the title and
 /// the captions. On a phone-shaped picture it stays 150 of 1080 away from both sides, clear of the buttons on the
 /// right. A tall photo gets smaller until it fits. Only a title so long that less than a quarter of the picture is
@@ -253,10 +261,7 @@ pub struct PhotoPlace {
 pub fn photo(size: (i64, i64), title: Option<&Title>, caption_y: f64, look: Look, canvas: Canvas) -> PhotoPlace {
     let high = canvas.units_high();
     let wide = canvas.width as f64 / canvas.unit();
-    let air = 26.0 / high;
-    let highest = if canvas.tall() { 0.115 } else { 0.05 };
-    let bottom = caption_y - caption_half(look, canvas) - air;
-    let top = title.map_or(highest, |title| title.y + title.height / 2.0 + air).min(bottom - 0.25);
+    let (top, bottom) = between(title, caption_y, look, canvas);
     let widest = if canvas.tall() { wide - 300.0 } else { wide * 0.7 };
     let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
     let doubled = 2.0_f64.max(360.0 / w.max(h));

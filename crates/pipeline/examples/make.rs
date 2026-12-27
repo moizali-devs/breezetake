@@ -8,7 +8,7 @@ use std::time::Instant;
 use breezetake_pipeline::engine::EngineConfig;
 use breezetake_pipeline::models;
 use breezetake_pipeline::settings::Settings;
-use breezetake_pipeline::stages::{Extras, Job, find_faces, finish, prepare};
+use breezetake_pipeline::stages::{Clipped, Extras, Job, broll_times, find_faces, finish, prepare, propose};
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,7 +35,21 @@ fn main() -> Result<(), String> {
     let words = serde_json::to_string(&prepared.words).map_err(|e| e.to_string())?;
     std::fs::write(job.folder.join("words.json"), words).map_err(|e| e.to_string())?;
     let song = std::env::var_os("SONG").map(PathBuf::from);
-    let extras = Extras { song: song.as_deref(), ..Default::default() };
+    let proposed = if settings.broll { propose(&prepared, title, &settings) } else { Vec::new() };
+    let broll: Vec<Clipped> = proposed.into_iter().map(|visual| Clipped { visual, file: None }).collect();
+    for (clipped, time) in broll.iter().zip(broll_times(&prepared, &broll, &[])) {
+        let (from, to) = time.map(|(a, b)| (a as f64 / 1e6, b as f64 / 1e6)).unwrap_or_default();
+        let said: Vec<&str> =
+            prepared.words[clipped.visual.from..=clipped.visual.to].iter().map(|w| w.text.as_str()).collect();
+        let design = clipped.visual.design;
+        eprintln!(
+            "{from:6.2} to {to:6.2}  {:?}{}  {}",
+            design.kind,
+            if design.full { "" } else { " over" },
+            said.join(" ")
+        );
+    }
+    let extras = Extras { song: song.as_deref(), broll: &broll, ..Default::default() };
     let output = finish(&job, &prepared, extras, title, &settings, &mut progress)?;
     eprintln!("{:6.1} s  done", begun.elapsed().as_secs_f32());
     println!("{}", output.display());

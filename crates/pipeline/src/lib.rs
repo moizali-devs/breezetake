@@ -3,7 +3,9 @@
 //! The engine runs as a child process that speaks MCP over its standard streams (`engine.rs`), one process per stage.
 //! That keeps a crash in the engine away from the window, makes Cancel immediate, and keeps the face model out of
 //! the process that ran Whisper, where it crashed.
+pub mod broll;
 pub mod captions;
+pub mod cards;
 pub mod engine;
 pub mod errors;
 pub mod files;

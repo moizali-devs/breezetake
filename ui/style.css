@@ -128,6 +128,8 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 #film.ready { opacity: 1; }
 #phone #pop { inset: auto; left: 50%; border-radius: calc(var(--round, 40) * var(--u)); object-fit: fill; opacity: 0; transform: translate(-50%, -50%); transition: opacity .2s linear; }
 #phone #pop.on { opacity: 1; }
+#phone #roll { opacity: 0; }
+#phone #roll.on { opacity: 1; }
 
 /* Titles and captions, drawn as the finished video draws them. --u is one unit of a picture 1080 wide. */
 /* The photo on the video can be dragged, and pulled larger or smaller at its corners. */
@@ -391,6 +393,25 @@ li:hover .row-off, .row-off:focus-visible { opacity: 1; }
 #checking .note { padding: 0 20px 10px; }
 .tray { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 2px 16px 10px; max-height: 40%; overflow-y: auto; }
 .tray:empty { display: none; }
+
+/* The B-roll as a list */
+.tabs { flex: none; margin: 4px 16px 10px; }
+.rolls { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 16px 16px; }
+.roll-add { display: flex; gap: 8px; margin-bottom: 8px; }
+.roll-add .button { flex: 1; }
+.roll { padding: 8px 0 10px; border-bottom: .5px solid var(--line); }
+.roll .go { display: flex; gap: 11px; width: 100%; text-align: left; align-items: center; }
+.roll .go > span:last-child { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.roll .still { flex: none; width: 54px; height: 82px; border-radius: 7px; background: var(--fill-hover) center 22% / cover no-repeat; transition: opacity .2s; }
+.roll.drawing .still { opacity: .45; }
+.roll b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.roll q { quotes: none; color: var(--soft); font-size: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.roll small { font-size: 11px; color: var(--soft); }
+.roll small.bad { color: var(--bad); }
+.roll .does { display: flex; gap: 6px; margin: 7px 0 0 65px; }
+.roll .small { padding: 3px 9px; font-size: 11.5px; min-height: 0; height: auto; }
+.roll.off .still, .roll.off b, .roll.off q { opacity: .4; }
+#text .from { border-radius: 5px; background: var(--accent); color: #fff; }
 .placed { position: relative; display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 5px; border-radius: 11px; background: var(--fill); flex: none; }
 .placed.held { background: var(--accent-wash); box-shadow: inset 0 0 0 2px var(--accent-ink); }
 .pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; text-align: left; border-radius: 8px; }

@@ -71,6 +71,7 @@
         <div id="phone" class="phone">
           <img id="poster" alt="">
           <video id="film" playsinline preload="auto"></video>
+          <img id="roll" alt="">
           <img id="pop" alt="">
           <i id="mid-x" class="mid"></i>
           <i id="mid-y" class="mid"></i>
@@ -130,6 +131,10 @@
         <p id="photo-hint" class="note" hidden></p>
       </section>
 
+      <section class="shared">
+        <label class="switch"><span>Add B-roll<small>Cards and drawings come in as you talk. You look through them first</small></span><input type="checkbox" id="broll-on" role="switch"></label>
+      </section>
+
       <section id="song-part">
         <h3 class="head">Music</h3>
         <div id="song"></div>
@@ -187,6 +192,12 @@
     </div>
 
     <div id="checking" hidden>
+      <div id="tabs" class="seg tabs" role="radiogroup" aria-label="What to look through" hidden>
+        <label><input type="radio" name="tab" value="broll" checked><span>B-roll</span></label>
+        <label><input type="radio" name="tab" value="words"><span>Words</span></label>
+        <i></i>
+      </div>
+      <div id="rolls" class="rolls" hidden></div>
       <div id="tray" class="tray"></div>
       <p id="help" class="note"></p>
       <div id="text" class="text" tabindex="-1"></div>

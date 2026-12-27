@@ -28,6 +28,10 @@ pub fn plain(error: &str) -> String {
         "I cannot read the sound of this file. MP3, M4A and WAV files work, and so do videos."
     } else if has(&["NOT_A_PHOTO"]) {
         "I cannot read this photo. Save it as a JPG or PNG and add it again. JPG, PNG, HEIC and WebP work."
+    } else if has(&["BROLL_UNREADABLE"]) {
+        "I cannot read one of your B-roll files. Take it off the B-roll list, or save it as a JPG or MP4 and add it again."
+    } else if has(&["BROLL_GONE"]) {
+        "I could not find one of your B-roll files any more. Take it off the B-roll list, or put it back where it was."
     } else if has(&["PHOTO_GONE"]) {
         "I could not find this photo any more. Remove it and add it again."
     } else if has(&["Permission denied", "Operation not permitted", "os error 13", "os error 5)", "OUTPUT_FOLDER"]) {
@@ -55,6 +59,7 @@ mod tests {
             ("writing: No space left on device (os error 28)", "out of space"),
             ("NO_SPEECH", "could not hear"),
             ("NOT_A_VIDEO: a.txt", "does not look like a video"),
+            ("BROLL_UNREADABLE: NOT_A_VIDEO: x", "B-roll files"),
             ("NOT_A_PHOTO: NOT_A_VIDEO: x", "cannot read this photo"),
             ("OUTPUT_FOLDER: The system cannot find the path specified. (os error 3)", "Save to"),
             ("FILE_GONE: ENGINE_STOPPED: writing: os error 5)", "is gone"),

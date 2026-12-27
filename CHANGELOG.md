@@ -2,6 +2,14 @@
 
 Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.1.21-alpha.
 
+## 0.7.0, 28 December 2026
+
+- Add B-roll. Something new comes on screen every few seconds, on the word it belongs to: the steps you count, a list that builds up, a number, a quote with its key words marked, a small drawing.
+- The app suggests it all from what you say. Beside the video you see a simple list: swap a card for another design, take it out, or put in your own picture or clip.
+- Captions stay where they are, on top of everything. Cards over the video keep clear of your face, the captions and the buttons of the app.
+- It works without the internet and costs nothing: the cards are drawn by the app.
+- Without B-roll nothing changes: test exports match 0.6.0 byte for byte.
+
 ## 0.6.0, 25 December 2026
 
 - Add a song. Pick one from a list sorted by mood and hear it with your video at once.

@@ -7,10 +7,12 @@ use std::sync::atomic::AtomicBool;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::broll::{self, Kind, Visual};
+use crate::cards::{self, Zone};
 use crate::engine::{CANCELLED, Engine, EngineConfig};
 use crate::look::{self, Canvas, Face, PhotoPlace, Spot};
 use crate::photos::{self, Placed};
-use crate::settings::{Cuts, Settings};
+use crate::settings::{Cuts, Look, Settings};
 use crate::{Result, Word, captions, files, models, music, number, songs};
 
 /// What one job works with.
@@ -47,7 +49,7 @@ pub struct Prepared {
 type Progress<'a> = &'a mut dyn FnMut(&'static str, f32);
 
 impl Job {
-    fn project(&self) -> PathBuf {
+    pub fn project(&self) -> PathBuf {
         self.folder.join("project.json")
     }
 
@@ -214,10 +216,7 @@ pub fn look_at_photo(job: &Job) -> Result<(String, (i64, i64))> {
     engine.call("apply_edits", json!({"run_id": run, "request_id": "add", "edits": edits})).map_err(not_a_photo)?;
     let frames =
         engine.call_raw("inspect_frames", json!({"times_us": [100_000], "width": side(width)})).map_err(not_a_photo)?;
-    let images = frames["content"].as_array().into_iter().flatten();
-    let picture = images
-        .filter(|c| c["type"] == "image")
-        .find_map(|image| Some(format!("data:{};base64,{}", image["mimeType"].as_str()?, image["data"].as_str()?)));
+    let picture = picture(&frames);
     end(&mut engine, &run)?;
     engine.close();
     picture.map(|picture| (picture, (width, height))).ok_or_else(|| "NOT_A_PHOTO: no picture".into())
@@ -492,16 +491,222 @@ pub fn find_faces(job: &Job, prepared: &Prepared, progress: Progress) -> Result<
     }
 }
 
+/// A visual as the finished video needs it: a card, or the person's own file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clipped {
+    pub visual: Visual,
+    pub file: Option<PathBuf>,
+}
+
+/// Where cards go in a video with this title, or none.
+#[derive(Clone, Debug)]
+pub struct Stage {
+    title: Option<look::Title>,
+    /// When the title leaves.
+    title_until_us: i64,
+    caption_y: f64,
+    face_top: Option<f64>,
+    look: Look,
+    canvas: Canvas,
+}
+
+impl Stage {
+    pub fn new(prepared: &Prepared, title: &str, settings: &Settings) -> Self {
+        let canvas = Canvas { width: prepared.clip.width, height: prepared.clip.height };
+        let face_top = look::face_top(&prepared.faces);
+        Self {
+            title: look::title(title, settings.look, canvas, face_top),
+            title_until_us: title_stays(settings, prepared.duration_us),
+            caption_y: look::caption_y(&prepared.faces, settings.look, canvas),
+            face_top,
+            look: settings.look,
+            canvas,
+        }
+    }
+
+    fn zone(&self, start_us: i64) -> Zone {
+        let title = self.title.as_ref().filter(|_| start_us < self.title_until_us);
+        let (top, bottom) = look::between(title, self.caption_y, self.look, self.canvas);
+        Zone { top, bottom }
+    }
+
+    /// The part above the speaker's head, if a card fits there. Without a face found nobody knows where that is.
+    fn above(&self, start_us: i64) -> Option<Zone> {
+        let zone = self.zone(start_us);
+        let bottom = self.face_top? - 0.008;
+        (bottom - zone.top >= cards::SMALLEST * self.canvas.unit() / self.canvas.height as f64)
+            .then_some(Zone { bottom, ..zone })
+    }
+
+    /// Whether a card can be shown at this time with the speaker still visible.
+    pub fn room(&self, start_us: i64) -> bool {
+        self.above(start_us).is_some()
+    }
+}
+
+/// When the title leaves: with the video, or after five seconds.
+fn title_stays(settings: &Settings, duration_us: i64) -> i64 {
+    if settings.title_fades && duration_us > 5_000_000 { 5_000_000 } else { duration_us }
+}
+
+/// The visuals proposed for a video.
+pub fn propose(prepared: &Prepared, title: &str, settings: &Settings) -> Vec<Visual> {
+    let stage = Stage::new(prepared, title, settings);
+    broll::propose(&prepared.words, prepared.duration_us, |at| stage.room(at))
+}
+
+/// When each photo is on screen, sorted by word.
+fn photo_times(prepared: &Prepared, photos: &[Placed]) -> Vec<(i64, i64)> {
+    let mut wanted: Vec<(i64, i64)> = photos
+        .iter()
+        .filter_map(|p| Some((prepared.words.get(p.word)?.start_us, i64::from(p.seconds) * 1_000_000)))
+        .collect();
+    wanted.sort_by_key(|(start, _)| *start);
+    photos::schedule(&wanted, prepared.duration_us).iter().map(|shown| (shown.start_us, shown.end_us)).collect()
+}
+
+/// When each visual is on screen, or none when a photo leaves no time for it.
+pub fn broll_times(prepared: &Prepared, visuals: &[Clipped], photos: &[Placed]) -> Vec<Option<(i64, i64)>> {
+    let on: Vec<(usize, usize)> = visuals.iter().map(|v| (v.visual.from, v.visual.to)).collect();
+    broll::schedule(&on, &prepared.words, prepared.duration_us, &photo_times(prepared, photos))
+}
+
+/// Puts the B-roll over the talk, under the captions and the title: a dark picture behind each card that fills the
+/// screen, then the cards and the person's own files.
+fn add_broll(
+    engine: &mut Engine,
+    run: &str,
+    prepared: &Prepared,
+    words: &[Word],
+    extras: Extras,
+    stage: &Stage,
+    only: Option<&[usize]>,
+) -> Result<()> {
+    let canvas = stage.canvas;
+    let still = json!({"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1});
+    let mut behind = Vec::new();
+    let mut cards = Vec::new();
+    let mut own = Vec::new();
+    let times = broll_times(prepared, extras.broll, extras.photos);
+    for (n, (clipped, time)) in extras.broll.iter().zip(times).enumerate() {
+        if only.is_some_and(|only| !only.contains(&n)) {
+            continue;
+        }
+        let (Visual { from, to, design }, Some((start, end))) = (clipped.visual, time) else { continue };
+        let mut long = end - start;
+        if design.kind == Kind::Own {
+            let Some(file) = &clipped.file else { continue };
+            let asset = import(engine, run, file).map_err(|e| match e.as_str() {
+                CANCELLED => e,
+                "FILE_GONE" => "BROLL_GONE".into(),
+                _ if e.starts_with("ENGINE_") => e,
+                _ => format!("BROLL_UNREADABLE: {e}"),
+            })?;
+            if asset["kind"] == "video" {
+                long = long.min(number(&asset, "durationUs"));
+            }
+            let size = (number(&asset, "width").max(1), number(&asset, "height").max(1));
+            let place = if design.full {
+                // All of the screen: what does not fit is cut off at two sides.
+                let (x, y) = (canvas.width as f64 / size.0 as f64, canvas.height as f64 / size.1 as f64);
+                json!({"x": 0, "y": 0, "scale": x.max(y) / x.min(y), "rotation": 0, "opacity": 1})
+            } else {
+                let title = stage.title.as_ref().filter(|_| start < stage.title_until_us);
+                let at = look::photo(size, title, stage.caption_y, stage.look, canvas);
+                json!({"x": at.x - 0.5, "y": at.y - 0.5, "scale": at.scale, "rotation": 0, "opacity": 1})
+            };
+            own.push((asset["id"].clone(), start, long, place, design.full));
+            continue;
+        }
+        let place = extras.fixes.map_or(Some((from, to)), |fixes| captions::place(from, to, fixes));
+        let Some(content) = place.and_then(|(from, to)| broll::content(design.kind, words, from, to)) else { continue };
+        let above = stage.above(start).filter(|_| !design.full);
+        let full = above.is_none();
+        let (scene, transform) =
+            cards::scene(&content, full, words, (start, long), above.unwrap_or(stage.zone(start)), canvas);
+        if full {
+            behind.push(json!({"type": "addShape", "startUs": start, "durationUs": long, "kind": "rectangle",
+                "style": {"width": canvas.width, "height": canvas.height, "fill": cards::DARK, "strokeColor": cards::DARK,
+                    "strokeWidth": 0}, "transform": still}));
+        }
+        cards.push(json!({"type": "addGraphic", "startUs": start, "durationUs": long, "scene": scene,
+            "transform": transform}));
+    }
+    behind.extend(cards);
+    if !behind.is_empty() {
+        engine.call("apply_edits", json!({"run_id": run, "request_id": "broll", "edits": behind}))?;
+    }
+    for (n, (asset, start, long, place, full)) in own.into_iter().enumerate() {
+        let add = json!([{"type": "addOverlay", "assetId": asset, "startUs": start, "durationUs": long}]);
+        engine.call("apply_edits", json!({"run_id": run, "request_id": format!("own{n}"), "edits": add}))?;
+        let state = engine.call("get_state", json!({}))?;
+        let is = |clip: &&Value| clip["content"]["assetId"] == asset && clip["startUs"] == start;
+        let id = clips(&state).find(is).ok_or("TOOL_FAILED: the B-roll is missing")?["id"].clone();
+        // Only the voice is heard.
+        let mut look = json!({"type": "updateClip", "clipId": id, "transform": place, "volume": 0});
+        if !full {
+            look["shape"] = json!({"radius": 0.05, "borderWidth": 0, "borderColor": "#ffffff", "shadow": 0});
+        }
+        engine.call("apply_edits", json!({"run_id": run, "request_id": format!("own-look{n}"), "edits": [look]}))?;
+    }
+    Ok(())
+}
+
+/// A small still of each visual over its moment, as a data URL, for the window's list; `each` gets its number and the
+/// picture as soon as it is there. `cut` is the project of the cut video, which is copied and not touched.
+#[allow(clippy::too_many_arguments)]
+pub fn stills(
+    job: &Job,
+    cut: &Path,
+    prepared: &Prepared,
+    extras: Extras,
+    title: &str,
+    settings: &Settings,
+    wanted: &[usize],
+    each: &mut dyn FnMut(usize, String),
+) -> Result<()> {
+    const TALLEST: i64 = 640;
+    std::fs::create_dir_all(&job.folder).map_err(|e| format!("WORK_FOLDER: {e}"))?;
+    std::fs::copy(cut, job.project()).map_err(|e| format!("WORK_FOLDER: {e}"))?;
+    let none = BTreeMap::new();
+    let words = captions::corrected(&prepared.words, extras.fixes.unwrap_or(&none));
+    let times = broll_times(prepared, extras.broll, extras.photos);
+    let mut engine = job.open(&job.project())?;
+    let run = begin(&mut engine, "B-roll")?;
+    add_broll(&mut engine, &run, prepared, &words, extras, &Stage::new(prepared, title, settings), Some(wanted))?;
+    end(&mut engine, &run)?;
+    let clip = &prepared.clip;
+    let width = (clip.width * TALLEST / clip.height.max(clip.width).max(1)).clamp(120, TALLEST);
+    for n in wanted {
+        let Some((start, end)) = times.get(*n).copied().flatten() else { continue };
+        // Near its end everything has come in.
+        let at = end - ((end - start) / 8).clamp(60_000, 250_000);
+        let frames = engine.call_raw("inspect_frames", json!({"times_us": [at], "width": width}))?;
+        each(*n, picture(&frames).unwrap_or_default());
+    }
+    engine.close();
+    Ok(())
+}
+
+/// The first picture in an answer, as a data URL.
+fn picture(answer: &Value) -> Option<String> {
+    let images = answer["content"].as_array().into_iter().flatten();
+    images
+        .filter(|c| c["type"] == "image")
+        .find_map(|image| Some(format!("data:{};base64,{}", image["mimeType"].as_str()?, image["data"].as_str()?)))
+}
+
 /// What the person added to a video.
 #[derive(Clone, Copy, Default)]
 pub struct Extras<'a> {
     pub fixes: Option<&'a BTreeMap<usize, String>>,
     pub photos: &'a [Placed],
+    pub broll: &'a [Clipped],
     /// The file of the song.
     pub song: Option<&'a Path>,
 }
 
-/// Adds the captions, the title, the photos and the song and writes the finished video. Returns where it is.
+/// Adds the captions, the title, the B-roll, the photos and the song and writes the finished video. Returns where it is.
 pub fn finish(
     job: &Job,
     prepared: &Prepared,
@@ -557,6 +762,9 @@ pub fn finish(
                 "animation": {"kind": "fade", "durationUs": 400_000}}));
         }
         engine.call("apply_edits", json!({"run_id": run, "request_id": "title", "edits": edits}))?;
+    }
+    if !extras.broll.is_empty() {
+        add_broll(&mut engine, &run, prepared, &words, extras, &Stage::new(prepared, title, settings), None)?;
     }
     if !extras.photos.is_empty() {
         add_photos(&mut engine, &run, prepared, extras.photos, &|spot, size| {

@@ -32,6 +32,13 @@ pub fn corrected(words: &[Word], fixes: &BTreeMap<usize, String>) -> Vec<Word> {
     out
 }
 
+/// Where the words `from..=to` are in [`corrected`] words, or none when all of them are hidden.
+pub fn place(from: usize, to: usize, fixes: &BTreeMap<usize, String>) -> Option<(usize, usize)> {
+    let hidden = |before: usize| fixes.range(..before).filter(|(_, text)| text.trim().is_empty()).count();
+    let (from, after) = (from - hidden(from), to + 1 - hidden(to + 1));
+    (from < after).then(|| (from, after - 1))
+}
+
 /// Gives names on the person's list their spelling where recognition wrote them with other capitals, such as
 /// "TikTok shop". A listed word without capitals changes nothing, so "Creators" can still start a sentence.
 pub fn spell(words: &mut [Word], list: &[String]) {
@@ -230,6 +237,8 @@ mod tests {
     fn corrections_replace_and_hide_words() {
         let words = speech("a garage quick scheme", 200_000);
         let fixes = BTreeMap::from([(1, " get  rich ".to_owned()), (3, String::new())]);
+        assert_eq!([place(0, 2, &fixes), place(2, 3, &fixes)], [Some((0, 2)), Some((2, 2))]);
+        assert_eq!(place(3, 3, &fixes), None);
         let shown: Vec<_> = corrected(&words, &fixes).into_iter().map(|w| w.text).collect();
         assert_eq!(shown, ["a", "get rich", "quick"]);
         assert!(split(&[], look::captions(Look::Classic), &[], 0).is_empty());

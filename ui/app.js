@@ -224,6 +224,9 @@ function draw() {
     pop.style.setProperty('--round', Math.min(photo.width * phone.clientWidth, photo.height * phone.clientHeight) / film.unit * 0.025);
   }
   pop.classList.toggle('on', !!photo);
+  const shown = over && film.mode === 'cut' ? rollAt(at) : null;
+  if (shown && $('roll').src !== shown) $('roll').src = shown;
+  $('roll').classList.toggle('on', !!shown);
   showGrip(here);
   const share = film.mode === 'before' || film.mode === 'whole' ? at / film.long : at / film.long * strip.closedShare;
   $('head').style.transform = `translateX(${Math.min(1, share) * strip.wide}px)`;
@@ -971,8 +974,8 @@ const STEPS = {
 };
 function showSteps(card) {
   const photos = card.photos.length > 0;
-  const steps = Object.keys(STEPS).filter((step) => step !== 'you' || photos || settings?.check_words);
-  const names = { ...Object.fromEntries(Object.entries(STEPS).map(([step, [name]]) => [step, name])), you: photos ? 'You place the photos' : 'You check the words' };
+  const steps = Object.keys(STEPS).filter((step) => step !== 'you' || photos || settings?.check_words || settings?.broll);
+  const names = { ...Object.fromEntries(Object.entries(STEPS).map(([step, [name]]) => [step, name])), you: settings?.broll ? 'You look through the B-roll' : photos ? 'You place the photos' : 'You check the words' };
   let now = steps.findIndex((step) => STEPS[step][1].includes(card.stage));
   // "Starting" comes again after the person was asked.
   if (card.cut_us !== null && now < 2) now = steps.indexOf(card.stage.startsWith('Cutting') ? 'room' : 'make');
@@ -1108,7 +1111,7 @@ function show(next) {
   $('compose').hidden = working || checking || songs;
   $('working').hidden = !working;
   $('checking').hidden = !checking;
-  $('panel-title').textContent = working ? 'Making your video' : checking ? (card.photos.length ? 'Place your photos' : 'Check the words') : songs ? 'Choose a song' : 'Your video';
+  $('panel-title').textContent = working ? 'Making your video' : checking ? (settings?.broll ? 'Look through the B-roll' : card.photos.length ? 'Place your photos' : 'Check the words') : songs ? 'Choose a song' : 'Your video';
   $('title-part').hidden = $('photo-part').hidden = $('song-part').hidden = !open;
   if (title.of !== card.id || (title.value !== card.title && document.activeElement !== title)) { title.of = card.id; title.value = card.title; }
   if (!$('compose').hidden) grow();
@@ -1157,6 +1160,7 @@ function showSettings() {
   document.querySelector(`[name=look][value=${settings.look}]`).checked = true;
   document.querySelector(`[name=title][value=${settings.title_fades ? 'fades' : 'stays'}]`).checked = true;
   $('check').checked = settings.check_words;
+  $('broll-on').checked = settings.broll;
   $('cuts-note').textContent = settings.cuts === 'tight' ? 'Almost no pauses. Fast and punchy.' : 'Long pauses go, a short breath stays.';
   $('words').replaceChildren(...settings.words.map((word) => {
     const off = make('button', { onclick: () => save({ words: settings.words.filter((w) => w !== word) }) }, icon('close'));
@@ -1176,6 +1180,7 @@ async function save(change) {
 for (const input of document.querySelectorAll('#compose input[type=radio]')) {
   input.onchange = () => save(input.name === 'title' ? { title_fades: input.value === 'fades' } : { [input.name]: input.value });
 }
+$('broll-on').onchange = () => save({ broll: $('broll-on').checked });
 $('check').onchange = () => save({ check_words: $('check').checked });
 $('add-word').onsubmit = (event) => {
   event.preventDefault();
@@ -1195,7 +1200,7 @@ $('more').onclick = () => {
 // Every correction goes to the queue at once, which keeps it when the video is stopped or made again.
 const checker = { id: null, words: [], fixes: {}, spots: [], photos: [], held: null, trayShown: '' };
 async function openChecker(card) {
-  if (checker.id === card.id) { showTray(card); return; }
+  if (checker.id === card.id) { showRolls(card); showTray(card); return; }
   const id = card.id;
   checker.id = id;
   const words = await invoke('words', { id });
@@ -1208,6 +1213,8 @@ async function openChecker(card) {
     paragraphs.at(-1).append(checker.spots[i], ' ');
     if (/[.!?\u2026]["\u201d]?$/.test(word.text) && ++sentences % 3 === 0) paragraphs.push(make('p'));
   });
+  Object.assign(rolls, { key: '', place: null });
+  if (settings.broll) setTab('broll');
   $('text').replaceChildren(...paragraphs);
   $('text').scrollTop = 0;
   // The word being said is marked while the video plays.
@@ -1221,7 +1228,121 @@ async function openChecker(card) {
     lit = next;
     if (next && !$('text').matches(':hover')) next.scrollIntoView({ block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' });
   };
+  showRolls(current());
   showTray(current());
+}
+
+// The B-roll as a list. `place` is the visual that is getting its words, with the first one once that was clicked, and
+// `stills` the pictures by visual, each with its number.
+const rolls = { key: '', place: null, stills: new Map(), known: new Set() };
+const KINDS = { step: 'Step label', steps: 'Big step', list: 'List', words: 'Big words', quote: 'Quote', number: 'Number', not: 'Crossed out', question: 'Question', drawing: 'Drawing', own: 'Your own' };
+const tab = () => document.querySelector('[name=tab]:checked').value;
+function setTab(value) {
+  document.querySelector(`[name=tab][value=${value}]`).checked = true;
+  showTabs();
+}
+function showTabs() {
+  const list = settings.broll && tab() === 'broll';
+  $('tabs').hidden = !settings.broll;
+  $('rolls').hidden = !list;
+  $('tray').hidden = $('help').hidden = $('text').hidden = list;
+}
+for (const input of document.querySelectorAll('[name=tab]')) {
+  input.onchange = async () => { rolls.place = null; await closeWord(); showTabs(); checker.trayShown = ''; showTray(current()); };
+}
+function rollAt(at) {
+  const card = current();
+  if (!settings?.broll || card?.id !== film.id || card.status !== 'checking') return null;
+  const one = card.broll.find(({ time: when }) => when && at >= when[0] && at < when[1]);
+  return one ? rolls.stills.get(one.id)?.url || null : null;
+}
+async function loadStills(card) {
+  for (const one of card.broll) {
+    if ((rolls.stills.get(one.id)?.still ?? 0) === one.still) continue;
+    rolls.stills.set(one.id, { still: one.still, url: rolls.stills.get(one.id)?.url });
+    const url = await invoke('broll_picture', { id: card.id, shot: one.id });
+    const now = rolls.stills.get(one.id);
+    if (now.still !== one.still) continue;
+    now.url = url;
+    const picture = $('rolls').querySelector(`[data-shot="${one.id}"] .still`);
+    if (picture) picture.style.backgroundImage = url ? `url(${url})` : '';
+    draw();
+  }
+}
+// Gives a visual its words: the text comes up, and the first and the last word are clicked.
+function placeRoll(shot) {
+  checker.held = null;
+  rolls.place = { shot, from: null };
+  setTab('words');
+  checker.trayShown = '';
+  showTray(current());
+}
+async function clickRoll(word) {
+  const { shot, from } = rolls.place;
+  if (from === null) {
+    rolls.place.from = word;
+    checker.trayShown = '';
+    showTray(current());
+    return;
+  }
+  rolls.place = null;
+  await invoke('place_broll', { id: checker.id, shot, from, to: word });
+  await refresh();
+  setTab('broll');
+  checker.trayShown = '';
+  showTray(current());
+  goToRoll(shot);
+}
+function goToRoll(shot) {
+  const one = current()?.broll.find(({ id }) => id === shot);
+  $('rolls').querySelector(`[data-shot="${shot}"]`)?.scrollIntoView({ block: 'nearest' });
+  if (!one?.time) return;
+  pause();
+  film.fresh = false;
+  // Where its still was taken.
+  seek(one.time[1] - 200000);
+}
+function showRolls(card) {
+  showTabs();
+  if (!settings.broll) return;
+  const fresh = card.broll.find((one) => !one.words && !rolls.known.has(one.id));
+  card.broll.forEach((one) => rolls.known.add(one.id));
+  const key = JSON.stringify([card.broll, card.fixes]);
+  loadStills(card);
+  if (key !== rolls.key) {
+    rolls.key = key;
+    const said = ([from, to]) => checker.words.slice(from, to + 1).map((word, i) => checker.fixes[from + i] ?? word.text).filter(Boolean).join(' ');
+    const act = (text, label, onclick) => { const it = button(text, onclick, 'small'); it.setAttribute('aria-label', `${text}: ${label}`); return it; };
+    const list = card.broll.map((one) => {
+      const text = one.words ? said(one.words) : 'No words yet';
+      const kind = one.file ?? KINDS[one.design?.kind] ?? 'New card';
+      const note = one.error ?? (one.off ? 'Left out' : one.words && !one.time ? 'Left out: something else is on screen then' : '');
+      const change = async (name, more = {}) => { await invoke(name, { id: card.id, shot: one.id, ...more }); await refresh(); goToRoll(one.id); };
+      const still = make('span', { className: 'still' });
+      const url = rolls.stills.get(one.id)?.url;
+      if (url) still.style.backgroundImage = `url(${url})`;
+      const go = make('button', { className: 'go', title: one.words ? 'Show it on the video' : '', onclick: () => (one.words ? goToRoll(one.id) : placeRoll(one.id)) }, still,
+        make('span', {}, make('b', { textContent: one.time ? `${time(one.time[0])}  ${kind}` : kind }), make('q', { textContent: text }), ...(note ? [make('small', { className: one.error ? 'bad' : '', textContent: note })] : [])));
+      const row = make('div', { className: `roll ${one.off ? 'off' : ''} ${one.drawing ? 'drawing' : ''}` }, go, make('div', { className: 'does' },
+        ...(one.off ? [act('Put back', text, () => change('turn_broll', { on: true }))] : [
+          ...(one.words && one.choices > 1 ? [act('Swap', text, () => change('swap_broll'))] : []),
+          act(one.words ? 'Change words' : 'Choose words', text, () => placeRoll(one.id)),
+          act('Remove', text, () => change('turn_broll', { on: false }))])));
+      row.dataset.shot = one.id;
+      return row;
+    });
+    const focus = document.activeElement?.closest?.('.roll')?.dataset.shot;
+    const top = $('rolls').scrollTop;
+    $('rolls').replaceChildren(make('div', { className: 'roll-add' },
+      button('Add picture or clip', () => invoke('pick_broll', { id: card.id })),
+      button('Add a card', () => invoke('add_broll_card', { id: card.id }))),
+    ...(list.length ? list : [make('p', { className: 'note', textContent: 'I found nothing in this video that asks for a card. You can add your own.' })]));
+    $('rolls').scrollTop = top;
+    if (focus) $('rolls').querySelector(`[data-shot="${focus}"] .does button`)?.focus({ preventScroll: true });
+    draw();
+  }
+  // A new one asks for its words at once.
+  if (fresh && !rolls.place) placeRoll(fresh.id);
 }
 // The photos above the words, and a small copy of each in front of its word.
 function showTray(card) {
@@ -1231,11 +1352,13 @@ function showTray(card) {
   checker.photos = card.photos;
   if (!card.photos.some((photo) => photo.id === checker.held && photo.status !== 'unusable')) checker.held = null;
   checker.held ??= next ? next.id : null;
-  const key = JSON.stringify([card.photos, checker.held, checker.fixes]);
+  const key = JSON.stringify([card.photos, checker.held, checker.fixes, rolls.place]);
   if (key === checker.trayShown) return;
   checker.trayShown = key;
-  $('text').classList.toggle('placing', checker.held !== null);
-  $('help').textContent = checker.held !== null ? 'Click the word where this photo should appear.'
+  $('text').classList.toggle('placing', checker.held !== null || !!rolls.place);
+  checker.spots.forEach((spot, i) => spot.classList.toggle('from', rolls.place?.from === i));
+  $('help').textContent = rolls.place ? (rolls.place.from === null ? 'Click the word where it should come in.' : 'Now click the last word it stays for.')
+    : checker.held !== null ? 'Click the word where this photo should appear.'
     : (card.photos.some((photo) => photo.word !== null) ? 'On the video, drag a photo to move it and pull its corners to resize it. ' : '') + 'Click a word to fix it, or empty it to hide it. Dotted words are the ones I was less sure about. The sound never changes.';
   const pickUp = (photo) => { checker.held = checker.held === photo.id ? null : photo.id; showTray(card); if (photo.word !== null) showPhoto(photo.id); };
   const add = make('button', { className: 'tray-add', onclick: () => invoke('pick_photos', { id: card.id }) }, icon('plus'), 'Add photos');
@@ -1276,7 +1399,7 @@ function wordButton(i) {
   const fix = checker.fixes[i];
   const kind = fix === undefined ? (sure < 0.65 ? 'unsure' : '') : fix ? 'changed' : 'hidden';
   return make('button', { textContent: fix || text, className: kind,
-    onclick: (event) => (checker.held === null ? editWord(i, event.currentTarget) : placeHeld(i)) });
+    onclick: (event) => (rolls.place ? clickRoll(i) : checker.held === null ? editWord(i, event.currentTarget) : placeHeld(i)) });
 }
 let openWord = null;
 const closeWord = () => { openWord?.(true); return closeWord.saved; };

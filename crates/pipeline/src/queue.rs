@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::broll::{self, Design, Kind, Visual};
 use crate::engine::{CANCELLED, EngineConfig};
 use crate::look::{Canvas, Face, Spot};
 use crate::music::Music;
@@ -15,7 +16,7 @@ use crate::preview::{self, Preview};
 use crate::settings::Settings;
 use crate::settings::{Cuts, Look};
 use crate::songs::{self, Begin, Rows, Song, Songs};
-use crate::stages::{self, Clip, Extras, Job, Prepared, Study};
+use crate::stages::{self, Clip, Clipped, Extras, Job, Prepared, Study};
 use crate::{Word, errors, files, models};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -60,6 +61,27 @@ pub struct PhotoCard {
     pub spot: Option<Spot>,
 }
 
+/// A visual on the list of a video.
+#[derive(Clone, Debug, Serialize)]
+pub struct BrollCard {
+    pub id: u64,
+    /// What it looks like; not known for a new card without words.
+    pub design: Option<Design>,
+    /// The first and the last word it is on screen for.
+    pub words: Option<(usize, usize)>,
+    /// When it is on screen. None while it has no words, is off, or something else is shown then.
+    pub time: Option<(i64, i64)>,
+    /// How many designs fit these words.
+    pub choices: usize,
+    /// The name of the person's own file.
+    pub file: Option<String>,
+    pub off: bool,
+    pub error: Option<String>,
+    /// Counts its stills; 0 before the first. An older one is shown until the next is there.
+    pub still: u32,
+    pub drawing: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Card {
     pub id: u64,
@@ -80,6 +102,7 @@ pub struct Card {
     /// The loudness and the face were looked at, for a closer preview.
     pub studied: bool,
     pub photos: Vec<PhotoCard>,
+    pub broll: Vec<BrollCard>,
     /// The song under it.
     pub song: Option<Song>,
     /// It is the song of the video before, which nobody chose for this one.
@@ -115,8 +138,32 @@ struct Photo {
     anchor: Option<Anchor>,
 }
 
+/// A visual with its number, its time in the cut video and what its still shows.
+type Timed = (u64, Clipped, Option<(i64, i64)>, String);
+
+/// A visual, proposed by the app or added by the person.
+struct Shot {
+    id: u64,
+    /// Where it was put, and which words those are now.
+    anchors: Option<(Anchor, Anchor)>,
+    words: Option<(usize, usize)>,
+    design: Option<Design>,
+    file: Option<PathBuf>,
+    off: bool,
+    error: Option<String>,
+    /// What the still shows, the still, and how many there were.
+    drawn: String,
+    picture: Option<String>,
+    stills: u32,
+}
+
 struct Entry {
     card: Card,
+    shots: Vec<Shot>,
+    /// The app made its proposals. They stay with their words from then on.
+    proposed: bool,
+    /// Stops the stills that are being drawn.
+    still: Arc<AtomicBool>,
     /// By the id of the photo's card.
     photos: HashMap<u64, Photo>,
     source: PathBuf,
@@ -165,9 +212,81 @@ struct Recipe {
     photos: Vec<(u64, Option<usize>, u32, Option<Spot>)>,
     song: Option<String>,
     fixes: BTreeMap<usize, String>,
+    broll: Option<Vec<(u64, usize, usize, Design)>>,
 }
 
 impl Entry {
+    /// The visuals that are to be in the video, in order, with their ids.
+    fn visuals(&self) -> Vec<(u64, Clipped)> {
+        let on = self.shots.iter().filter(|shot| !shot.off);
+        let mut found: Vec<_> = on
+            .filter_map(|shot| {
+                let ((from, to), design) = (shot.words?, shot.design?);
+                Some((shot.id, Clipped { visual: Visual { from, to, design }, file: shot.file.clone() }))
+            })
+            .collect();
+        found.sort_by_key(|(_, clipped)| (clipped.visual.from, clipped.visual.to));
+        found
+    }
+
+    /// Each visual with its time and a text that says all that its still depends on.
+    fn timed(&self) -> Vec<Timed> {
+        let Some(prepared) = &self.prepared else { return Vec::new() };
+        let visuals = self.visuals();
+        let clipped: Vec<Clipped> = visuals.iter().map(|(_, clipped)| clipped.clone()).collect();
+        let times = stages::broll_times(prepared, &clipped, &placed(self));
+        let options = self.settings.as_ref().map(|settings| (settings.look, settings.title_fades));
+        let all = visuals.into_iter().zip(times);
+        all.map(|((id, clipped), time)| {
+            let Visual { from, to, .. } = clipped.visual;
+            let fixes: Vec<_> = self.card.fixes.range(from..=to).collect();
+            let drawn = format!("{clipped:?} {time:?} {fixes:?} {} {options:?} {}", self.card.title, self.proposed);
+            (id, clipped, time, drawn)
+        })
+        .collect()
+    }
+
+    fn broll_cards(&self) -> Vec<BrollCard> {
+        let timed = self.timed();
+        let card = |shot: &Shot| {
+            let now = timed.iter().find(|(id, ..)| *id == shot.id);
+            let time = now.and_then(|(_, _, time, _)| *time);
+            let designs = |(from, to)| self.prepared.as_ref().map_or(0, |p| broll::designs(&p.words, from, to).len());
+            BrollCard {
+                id: shot.id,
+                design: shot.design,
+                words: shot.words,
+                time,
+                choices: if shot.file.is_some() { 2 } else { shot.words.map_or(0, designs) },
+                file: shot.file.as_ref().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+                off: shot.off,
+                error: shot.error.clone(),
+                still: shot.stills,
+                drawing: time.is_some() && now.is_some_and(|(.., drawn)| *drawn != shot.drawn),
+            }
+        };
+        let mut cards: Vec<BrollCard> = self.shots.iter().map(card).collect();
+        // New ones without words are on top, where the person looks for them.
+        cards.sort_by_key(|card| card.words);
+        cards
+    }
+
+    /// Fills the list once, for the words of this cut.
+    fn propose(&mut self, settings: &Settings, next: &AtomicU64) {
+        let Some(prepared) = self.prepared.as_ref().filter(|_| settings.broll && !self.proposed) else { return };
+        let anchor = |word| Anchor::new(word, &prepared.words, &prepared.kept);
+        let found = stages::propose(prepared, &self.card.title, settings);
+        let shots = found.into_iter().filter_map(|Visual { from, to, design }| {
+            let mut shot = Shot::new(next.fetch_add(1, Ordering::Relaxed), None);
+            shot.anchors = Some((anchor(from)?, anchor(to)?));
+            shot.words = Some((from, to));
+            shot.design = Some(design);
+            Some(shot)
+        });
+        self.shots.extend(shots);
+        self.proposed = true;
+    }
+
     /// The person is done with this video and it is being drawn, so its photos stay as they are.
     fn drawing(&self) -> bool {
         self.prepared.is_some() && !self.asks && matches!(self.card.status, Status::Waiting | Status::Working)
@@ -185,6 +304,11 @@ impl Entry {
             names: settings.words.clone(),
             photos: photos.map(|photo| (photo.id, photo.word, photo.seconds, photo.spot)).collect(),
             fixes: self.card.fixes.clone(),
+            broll: settings.broll.then(|| {
+                let of =
+                    |(id, clipped): (u64, Clipped)| (id, clipped.visual.from, clipped.visual.to, clipped.visual.design);
+                self.visuals().into_iter().map(of).collect()
+            }),
             song: self.card.song.as_ref().map(|song| song.id.clone()),
         }
     }
@@ -214,6 +338,7 @@ impl Entry {
         self.card.stage.clear();
         self.cancel = Arc::default();
         self.prepared = None;
+        self.still.store(true, Ordering::Relaxed);
         self.asks = false;
         self.checked = false;
         self.restart = false;
@@ -230,6 +355,7 @@ impl Entry {
 
     /// Stopped by the person: as it was before it was started.
     fn stopped(&mut self) {
+        self.still.store(true, Ordering::Relaxed);
         let made = self.made.as_ref().map(|made| made.prepared.clone());
         self.card.status = if made.is_some() { Status::Done } else { Status::Ready };
         self.card.progress = if made.is_some() { 1.0 } else { 0.0 };
@@ -250,6 +376,7 @@ impl Entry {
         self.card.fixes.clear();
         self.card.lost = 0;
         self.card.photos.iter_mut().for_each(|photo| photo.word = None);
+        self.shots.iter_mut().for_each(|shot| shot.words = None);
         let Some(prepared) = &self.prepared else { return };
         for (anchor, text) in &self.fixes {
             match anchor.find(&prepared.words, &prepared.kept) {
@@ -260,6 +387,28 @@ impl Entry {
         for card in self.card.photos.iter_mut().filter(|card| card.status != PhotoStatus::Unusable) {
             let anchor = self.photos.get(&card.id).and_then(|photo| photo.anchor.as_ref());
             card.word = anchor.and_then(|anchor| anchor.find_near(&prepared.words, &prepared.kept));
+        }
+        let find = |anchor: &Anchor| anchor.find_near(&prepared.words, &prepared.kept);
+        for shot in &mut self.shots {
+            let words = shot.anchors.as_ref().and_then(|(from, to)| Some((find(from)?, find(to)?)));
+            shot.words = words.filter(|(from, to)| from <= to);
+        }
+    }
+}
+
+impl Shot {
+    fn new(id: u64, file: Option<PathBuf>) -> Self {
+        Self {
+            id,
+            anchors: None,
+            words: None,
+            design: file.is_some().then_some(Design { kind: Kind::Own, full: true }),
+            file,
+            off: false,
+            error: None,
+            drawn: String::new(),
+            picture: None,
+            stills: 0,
         }
     }
 }
@@ -302,13 +451,14 @@ struct Shared {
     notify: Notify,
     songs: Songs,
     checking_songs: AtomicBool,
+    /// The next free number, for videos and what is on them.
+    next: AtomicU64,
     /// Stops all downloads when the app closes.
     stop_setup: Arc<AtomicBool>,
 }
 
 pub struct Queue {
     shared: Arc<Shared>,
-    next: AtomicU64,
     /// Held while the app runs, so a second copy of it leaves this one's job folders alone.
     alone: Option<std::fs::File>,
 }
@@ -432,9 +582,11 @@ impl Queue {
             notify: Box::new(notify),
             songs,
             checking_songs: AtomicBool::new(false),
+            next: AtomicU64::new(1),
             stop_setup: Arc::default(),
         });
-        let (opener, worker, student) = (shared.clone(), shared.clone(), shared.clone());
+        let (opener, worker, student, artist) = (shared.clone(), shared.clone(), shared.clone(), shared.clone());
+        std::thread::spawn(move || draw_all(&artist));
         std::thread::spawn(move || study_all(&student));
         std::thread::spawn(move || open_all(&opener));
         std::thread::spawn(move || work_all(&worker));
@@ -442,7 +594,7 @@ impl Queue {
             let setup = shared.clone();
             std::thread::spawn(move || setup.setup());
         }
-        Self { shared, next: AtomicU64::new(1), alone }
+        Self { shared, alone }
     }
 
     /// `settings` are the options of the window.
@@ -455,8 +607,11 @@ impl Queue {
             Card {
                 song_coming: entry.wants.as_ref().map(coming),
                 drawing: entry.drawing(),
+                broll: if entry.card.status == Status::Checking { entry.broll_cards() } else { Vec::new() },
                 changed: made.is_some_and(|made| *made != now),
-                recut: made.is_some_and(|made| made.cuts != now.cuts || made.names != now.names),
+                recut: made.is_some_and(|made| {
+                    made.cuts != now.cuts || made.names != now.names || made.broll.is_some() != now.broll.is_some()
+                }),
                 ..entry.card.clone()
             }
         };
@@ -492,7 +647,7 @@ impl Queue {
             }
             state.entries.push(Entry {
                 card: Card {
-                    id: self.next.fetch_add(1, Ordering::Relaxed),
+                    id: self.shared.next.fetch_add(1, Ordering::Relaxed),
                     name: source.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                     title: String::new(),
                     status: Status::Opening,
@@ -506,6 +661,7 @@ impl Queue {
                     kept: Vec::new(),
                     studied: false,
                     photos: Vec::new(),
+                    broll: Vec::new(),
                     song_before: song.is_some(),
                     song: song.clone(),
                     song_coming: None,
@@ -519,6 +675,9 @@ impl Queue {
                     bad_folder: false,
                     bad_song: false,
                 },
+                shots: Vec::new(),
+                proposed: false,
+                still: Arc::default(),
                 photos: HashMap::new(),
                 source,
                 picture: None,
@@ -552,7 +711,7 @@ impl Queue {
             }
             added = true;
             for original in paths.into_iter().filter(|path| photos::is_photo(path)) {
-                let photo = self.next.fetch_add(1, Ordering::Relaxed);
+                let photo = self.shared.next.fetch_add(1, Ordering::Relaxed);
                 let ending = original.extension().unwrap_or_default().to_string_lossy().to_lowercase();
                 entry.card.photos.push(PhotoCard {
                     id: photo,
@@ -626,6 +785,70 @@ impl Queue {
                 Some(spot) => card.spot = spot.inside(size, canvas).or(card.spot),
             }
         });
+    }
+
+    /// Changes the list of visuals, which is there while the words are shown.
+    fn shots(&self, id: u64, change: impl FnOnce(&mut Vec<Shot>, &Prepared)) {
+        self.shared.change(id, |entry| {
+            if let Some(prepared) = entry.prepared.as_ref().filter(|_| entry.card.status == Status::Checking) {
+                change(&mut entry.shots, prepared);
+            }
+        });
+    }
+
+    /// Puts the person's own pictures and clips on the list, or without any a new card. They still need words.
+    pub fn add_broll(&self, id: u64, files: Vec<PathBuf>) {
+        let files: Vec<_> = if files.is_empty() { vec![None] } else { files.into_iter().map(Some).collect() };
+        let new = |file| Shot::new(self.shared.next.fetch_add(1, Ordering::Relaxed), file);
+        self.shots(id, |shots, _| shots.extend(files.into_iter().map(new)));
+    }
+
+    /// Shows a visual from the start of one word to the end of another.
+    pub fn place_broll(&self, id: u64, shot: u64, from: usize, to: usize) {
+        self.shots(id, |shots, prepared| {
+            let (from, to) = (from.min(to), from.max(to));
+            let anchor = |word| Anchor::new(word, &prepared.words, &prepared.kept);
+            let (Some(first), Some(last)) = (anchor(from), anchor(to)) else { return };
+            let Some(shot) = shots.iter_mut().find(|one| one.id == shot) else { return };
+            shot.anchors = Some((first, last));
+            shot.words = Some((from, to));
+            shot.off = false;
+            if shot.file.is_none() {
+                // The design stays when it fits the new words too.
+                let fits = broll::designs(&prepared.words, from, to);
+                shot.design = shot.design.filter(|design| fits.contains(design)).or(fits.first().copied());
+            }
+        });
+    }
+
+    /// Shows a visual in the next design that fits its words, and after the last in the first again.
+    pub fn swap_broll(&self, id: u64, shot: u64) {
+        self.shots(id, |shots, prepared| {
+            let Some(shot) = shots.iter_mut().find(|one| one.id == shot) else { return };
+            let (Some((from, to)), Some(design)) = (shot.words, shot.design) else { return };
+            if shot.file.is_some() {
+                shot.design = Some(Design { full: !design.full, ..design });
+                return;
+            }
+            let fits = broll::designs(&prepared.words, from, to);
+            let next = fits.iter().position(|one| *one == design).map_or(0, |at| at + 1);
+            shot.design = fits.get(next).or(fits.first()).copied().or(shot.design);
+        });
+    }
+
+    /// Leaves a visual out, or takes it in again. One that never got words is gone.
+    pub fn turn_broll(&self, id: u64, shot: u64, on: bool) {
+        self.shots(id, |shots, _| {
+            shots.retain(|one| one.id != shot || one.words.is_some());
+            if let Some(shot) = shots.iter_mut().find(|one| one.id == shot) {
+                shot.off = !on;
+            }
+        });
+    }
+
+    /// The still of a visual, as a data URL.
+    pub fn broll_picture(&self, id: u64, shot: u64) -> Option<String> {
+        self.shared.entry(id, |entry| entry.shots.iter().find(|one| one.id == shot)?.picture.clone()).flatten()
     }
 
     pub fn songs(&self) -> Rows {
@@ -834,6 +1057,7 @@ impl Queue {
     fn hide(&self, id: u64) {
         self.shared.change(id, |entry| {
             entry.gone = true;
+            entry.still.store(true, Ordering::Relaxed);
             // One the person already stopped does not start again when it is put back.
             if entry.card.status == Status::Working && !entry.cancel.swap(true, Ordering::Relaxed) {
                 entry.restart = true;
@@ -865,6 +1089,7 @@ impl Queue {
     pub fn words_checked(&self, id: u64) {
         self.shared.change(id, |entry| {
             if entry.card.status == Status::Checking {
+                entry.still.store(true, Ordering::Relaxed);
                 entry.asks = false;
                 entry.checked = true;
                 entry.card.status = Status::Waiting;
@@ -927,7 +1152,10 @@ impl Queue {
         {
             let mut state = self.shared.lock();
             state.closing = true;
-            state.entries.iter().for_each(|e| e.cancel.store(true, Ordering::Relaxed));
+            for entry in &state.entries {
+                entry.cancel.store(true, Ordering::Relaxed);
+                entry.still.store(true, Ordering::Relaxed);
+            }
         }
         self.shared.wake.notify_all();
         for _ in 0..50 {
@@ -1088,6 +1316,100 @@ fn study_all(shared: &Shared) {
     }
 }
 
+/// What stills are missing of one video that waits for the person: the job, what goes in, and which of the visuals. One
+/// of the person's own files comes alone, so a file that cannot be read keeps no other from being drawn.
+struct Stills {
+    id: u64,
+    job: Job,
+    cut: PathBuf,
+    prepared: Prepared,
+    title: String,
+    settings: Settings,
+    fixes: BTreeMap<usize, String>,
+    photos: Vec<Placed>,
+    visuals: Vec<Timed>,
+    wanted: Vec<usize>,
+}
+
+fn undrawn(shared: &Shared, state: &mut State) -> Option<Stills> {
+    let waits = |e: &&mut Entry| !e.gone && e.card.status == Status::Checking;
+    state.entries.iter_mut().filter(waits).find_map(|entry| {
+        let visuals = entry.timed();
+        let missing = |(_, (id, _, time, drawn)): &(usize, &Timed)| {
+            time.is_some() && entry.shots.iter().any(|shot| shot.id == *id && shot.drawn != *drawn)
+        };
+        let all: Vec<usize> = visuals.iter().enumerate().filter(missing).map(|(n, _)| n).collect();
+        let first = *all.first()?;
+        let own = |n: &usize| visuals[*n].1.file.is_some();
+        let wanted = if own(&first) { vec![first] } else { all.into_iter().filter(|n| !own(n)).collect() };
+        entry.still = Arc::default();
+        let mut job = shared.job(entry, "broll");
+        job.cancel = entry.still.clone();
+        Some(Stills {
+            id: entry.card.id,
+            job,
+            cut: shared.job(entry, "video").project(),
+            prepared: entry.prepared.clone()?,
+            title: entry.card.title.clone(),
+            settings: entry.settings.clone().unwrap_or_default(),
+            fixes: entry.card.fixes.clone(),
+            photos: placed(entry),
+            visuals,
+            wanted,
+        })
+    })
+}
+
+/// Draws the stills of the visuals while the person looks through them.
+fn draw_all(shared: &Shared) {
+    loop {
+        let next = {
+            let mut state = shared.lock();
+            loop {
+                if state.closing {
+                    return;
+                }
+                if let Some(next) = undrawn(shared, &mut state) {
+                    break next;
+                }
+                state = shared.wake.wait(state).unwrap_or_else(|broken| broken.into_inner());
+            }
+        };
+        let Stills { id, job, cut, prepared, title, settings, fixes, photos, visuals, wanted } = next;
+        let broll: Vec<Clipped> = visuals.iter().map(|(_, clipped, ..)| clipped.clone()).collect();
+        let extras = Extras { fixes: Some(&fixes), photos: &photos, broll: &broll, song: None };
+        let note = |n: usize, still: std::result::Result<String, &str>| {
+            shared.change(id, |entry| {
+                let (shot, _, _, drawn) = &visuals[n];
+                let Some(shot) = entry.shots.iter_mut().find(|one| one.id == *shot) else { return };
+                shot.drawn = drawn.clone();
+                shot.error = still.as_ref().err().map(|error| errors::plain(error));
+                if let Ok(picture) = still {
+                    shot.picture = Some(picture);
+                    shot.stills += 1;
+                }
+            });
+        };
+        let mut left = wanted.clone();
+        let went = stages::stills(&job, &cut, &prepared, extras, &title, &settings, &wanted, &mut |n, picture| {
+            left.retain(|one| *one != n);
+            note(n, Ok(picture));
+        });
+        let _ = std::fs::remove_dir_all(&job.folder);
+        if let Err(error) = went.as_ref().err().filter(|error| *error != CANCELLED).map_or(Ok(()), Err) {
+            shared.log(&format!("B-roll: {error}"));
+            // Not tried again until it is changed. A card is drawn in the video all the same.
+            for n in left {
+                if broll[n].file.is_some() {
+                    note(n, Err(error));
+                } else {
+                    note(n, Ok(String::new()));
+                }
+            }
+        }
+    }
+}
+
 fn open_all(shared: &Shared) {
     loop {
         let mut next_photo = None;
@@ -1218,13 +1540,14 @@ fn work(shared: &Shared, id: u64, job: &Job, prepared: Option<Prepared>, setting
                 shared.change(id, |entry| {
                     // Photos need their words chosen, whatever the option says.
                     let photo = entry.card.photos.iter().any(|card| card.status != PhotoStatus::Unusable);
-                    entry.asks = settings.check_words || photo;
+                    entry.asks = settings.check_words || settings.broll || photo;
                     entry.take(Some(prepared.clone()));
                 });
                 prepared.faces = stages::find_faces(job, &prepared, &mut progress)?;
                 let mut asks = false;
                 shared.change(id, |entry| {
                     entry.prepared = Some(prepared.clone());
+                    entry.propose(settings, &shared.next);
                     asks = entry.asks;
                 });
                 if asks {
@@ -1235,11 +1558,13 @@ fn work(shared: &Shared, id: u64, job: &Job, prepared: Option<Prepared>, setting
         };
         // Read only now: the title can still be typed while the video is being listened to.
         let chosen = shared.lock().entries.iter().find(|e| e.card.id == id).map(|e| {
-            (e.card.title.clone(), placed(e), Made { recipe: e.recipe(settings), prepared: prepared.clone() })
+            let broll = if settings.broll { e.visuals() } else { Vec::new() };
+            let broll: Vec<Clipped> = broll.into_iter().map(|(_, clipped)| clipped).collect();
+            (e.card.title.clone(), placed(e), broll, Made { recipe: e.recipe(settings), prepared: prepared.clone() })
         });
-        let (title, photos, made) = chosen.ok_or(CANCELLED)?;
+        let (title, photos, broll, made) = chosen.ok_or(CANCELLED)?;
         let song = song_ready(shared, id, job)?;
-        let extras = Extras { fixes: Some(&made.recipe.fixes), photos: &photos, song: song.as_deref() };
+        let extras = Extras { fixes: Some(&made.recipe.fixes), photos: &photos, broll: &broll, song: song.as_deref() };
         let output = stages::finish(job, &prepared, extras, &title, settings, &mut progress)?;
         Ok(Some((output, made)))
     })();
@@ -1359,9 +1684,10 @@ mod tests {
             notify: Box::new(|| {}),
             songs: songs::test::songs(&name, &["one", "two"], get),
             checking_songs: AtomicBool::new(false),
+            next: AtomicU64::new(1),
             stop_setup: Arc::default(),
         };
-        let queue = Queue { shared: Arc::new(shared), next: AtomicU64::new(1), alone: None };
+        let queue = Queue { shared: Arc::new(shared), alone: None };
         queue.add(vec!["a.mov".into()]);
         queue.shared.change(1, |entry| entry.card.status = Status::Ready);
         queue
@@ -1732,5 +2058,37 @@ mod tests {
         queue.shared.change(1, |entry| entry.sing(Some(own)));
         assert_eq!(queue.song_file(1), None);
         assert!(card(&queue, &Settings::default()).song_error.unwrap().contains("gone"));
+    }
+
+    #[test]
+    fn visuals_stay_with_their_words_and_are_only_there_when_wanted() {
+        let queue = queue();
+        let on = Settings { broll: true, ..Settings::default() };
+        let off = Settings::default();
+        queue.start(Some(1), &on);
+        check(&queue, S / 2);
+        queue.add_broll(1, vec!["a.png".into()]);
+        queue.add_broll(1, Vec::new());
+        let ids: Vec<u64> = card(&queue, &on).broll.iter().map(|one| one.id).collect();
+        assert!(card(&queue, &on).broll.iter().all(|one| one.words.is_none() && one.time.is_none()));
+        // The words may be clicked in either order.
+        queue.place_broll(1, ids[0], 1, 0);
+        queue.place_broll(1, ids[1], 2, 3);
+        let now = card(&queue, &on).broll;
+        assert_eq!([now[0].words, now[1].words], [Some((0, 1)), Some((2, 3))]);
+        assert!(now[0].design.unwrap().full && now[1].design.is_some());
+        queue.swap_broll(1, ids[0]);
+        assert!(!card(&queue, &on).broll[0].design.unwrap().full);
+        finish(&queue, &on);
+        assert!(!card(&queue, &on).changed);
+        assert!(card(&queue, &off).changed && card(&queue, &off).recut);
+        // Made again with other cuts.
+        queue.start(Some(1), &on);
+        check(&queue, S / 4);
+        assert_eq!(card(&queue, &on).broll[1].words, Some((2, 3)));
+        queue.turn_broll(1, ids[1], false);
+        assert!(card(&queue, &on).broll[1].off && card(&queue, &on).broll[1].time.is_none());
+        finish(&queue, &on);
+        assert_eq!(queue.shared.entry(1, |entry| entry.visuals().len()), Some(1));
     }
 }
