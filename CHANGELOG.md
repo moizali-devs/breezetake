@@ -8,7 +8,8 @@ Breezetake is a changed version of [Nuzky](https://github.com/nuzkyapp/nuzky) 0.
 - The app suggests it all from what you say. Beside the video you see a simple list: swap a card for another design, take it out, or put in your own picture or clip.
 - Captions stay where they are, on top of everything. Cards over the video sit above your head or below your chin, clear of your face, the captions and the buttons of the app.
 - It works without the internet and costs nothing: the cards are drawn by the app.
-- Without B-roll nothing changes: test exports match 0.6.0 byte for byte.
+- Without B-roll your videos look the same as in 0.6.0.
+- You can jump to any second of a finished video. Before, some Mac programs showed no picture after about 8 seconds when you jumped there; playing was always fine.
 
 ## 0.6.0, 25 December 2026
 

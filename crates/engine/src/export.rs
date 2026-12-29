@@ -1018,11 +1018,15 @@ fn open_video(
             (*ctx).profile = ff::ffi::AV_PROFILE_HEVC_MAIN;
         }
     }
+    // FFmpeg closes the GOPs of H.264 by default, and setting any flag takes that back. In an open one the frame a player
+    // jumps to needs frames from before it.
+    let mut flags = ff::codec::Flags::CLOSED_GOP;
     // For a global header FFmpeg's MediaCodec encoder encodes a frame, ends the stream and flushes, after which
     // Android's own H.264 encoder takes no more frames; MP4 takes the parameter sets from the first packet instead.
     if global_header && !vcodec.name().ends_with("_mediacodec") {
-        venc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+        flags |= ff::codec::Flags::GLOBAL_HEADER;
     }
+    venc.set_flags(flags);
     let mut vopts = ff::Dictionary::new();
     for (name, value) in options.iter().filter(|(name, _)| !name.is_empty()) {
         vopts.set(name, value);
@@ -1573,6 +1577,40 @@ mod tests {
             },
         );
         assert_eq!(error.unwrap_err().to_string(), "decoding failed");
+    }
+
+    /// A Mac jumps to a second of a video through the last frame marked as a start before it, and gives no picture when
+    /// that one still needs frames from before itself.
+    #[test]
+    fn every_seek_point_needs_no_earlier_frame() {
+        ff::init().unwrap();
+        let Some(codec) = ff::encoder::find_by_name("libx264") else {
+            eprintln!("libx264 not available, skipping");
+            return;
+        };
+        let out = std::env::temp_dir().join(format!("nuzky-starts-{}.mp4", uuid::Uuid::new_v4()));
+        let mut mp4 = Mp4Writer::create(&out, codec, (64, 64, 30), 20, &[("g", "30")], false).unwrap();
+        for i in 0..100u64 {
+            let pixels: Vec<u8> = (0..64 * 64 * 4).map(|b| (b / 4 + i * 3) as u8).collect();
+            mp4.frame(i, &pixels).unwrap();
+        }
+        mp4.finish().unwrap();
+        let mut file = ff::format::input(&out).unwrap();
+        let video = file.streams().best(ff::media::Type::Video).unwrap().index();
+        let mut starts = 0;
+        for (_, packet) in file.packets().filter(|(s, p)| s.index() == video && p.is_key()) {
+            starts += 1;
+            // The units of a packet: four bytes of length, then the kind in the low five bits. 5 is a fresh start.
+            let (data, mut at, mut kinds) = (packet.data().unwrap(), 0, vec![]);
+            while at + 4 < data.len() {
+                kinds.push(data[at + 4] & 31);
+                at += 4 + u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            }
+            assert!(kinds.contains(&5), "start {starts} at {:?} is made of {kinds:?}", packet.pts());
+        }
+        drop(file);
+        std::fs::remove_file(&out).unwrap();
+        assert!(starts >= 4, "{starts} starts in 100 frames, one was asked for every 30");
     }
 
     #[test]
