@@ -11,6 +11,11 @@ on:
       tested_run:
         description: Use the app that this earlier run built (its number) instead of building a new one
         default: ''
+      part:
+        description: What of the app is tested. Only a whole test can be published
+        type: choice
+        options: [all, broll]
+        default: all
       only_live:
         description: Build nothing, only check what people get now
         type: boolean
@@ -31,11 +36,13 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ inputs.publish }}
+          PART: ${{ inputs.part }}
           TESTED_RUN: ${{ inputs.tested_run }}
         run: |
           version=$(node scripts/version.mjs --check)
           echo "Version $version"
           [ "$PUBLISH" = true ] || exit 0
+          test "$PART" = all || { echo "::error::Only a whole test is published"; exit 1; }
           test "$GITHUB_REF" = refs/heads/main || { echo "::error::Only main is published"; exit 1; }
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::$version is out already. Run node scripts/version.mjs with a higher number"; exit 1
@@ -185,6 +192,8 @@ jobs:
           run-id: ${{ env.BUILT_BY }}
           github-token: ${{ github.token }}
       - name: Test the packaged app
+        env:
+          PART: ${{ inputs.part }}
         run: |
           mkdir ready && cp built/dmg/*.dmg built/clips/* ready/
           bash tests/mac/test.sh ready results
@@ -197,7 +206,7 @@ jobs:
   # A third one, where an older version updates itself to this one.
   update:
     needs: sign
-    if: "!cancelled() && (needs.sign.result == 'success' || inputs.tested_run != '')"
+    if: "!cancelled() && inputs.part == 'all' && (needs.sign.result == 'success' || inputs.tested_run != '')"
     runs-on: macos-15
     # The free virtual Macs are slow at speech recognition: a video that takes a real Mac seconds can take minutes.
     timeout-minutes: 100
@@ -220,7 +229,7 @@ jobs:
           retention-days: 14
   publish:
     needs: [ready, sources, test, update]
-    if: "!cancelled() && inputs.publish && needs.ready.result == 'success' && needs.test.result == 'success' && needs.update.result == 'success' && (needs.sources.result == 'success' || inputs.tested_run != '')"
+    if: "!cancelled() && inputs.publish && inputs.part == 'all' && needs.ready.result == 'success' && needs.test.result == 'success' && needs.update.result == 'success' && (needs.sources.result == 'success' || inputs.tested_run != '')"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

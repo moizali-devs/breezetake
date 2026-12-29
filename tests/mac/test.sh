@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests the finished disk image like the person who gets it: on a Mac without Homebrew, through the app's own window.
 # tests/mac/test.sh <folder with the .dmg and test clips> <folder for results>. Made for a throwaway GitHub Mac: it
-# moves /opt/homebrew away and installs the app in /Applications.
+# moves /opt/homebrew away and installs the app in /Applications. With PART=broll it tests only the B-roll.
 set -uo pipefail
 in=$(cd "$1" && pwd); mkdir -p "$2"; out=$(cd "$2" && pwd); here=$(cd "$(dirname "$0")" && pwd)
 app="/Applications/Breezetake.app"; exe="$app/Contents/MacOS/breezetake"; bad=0
@@ -65,6 +65,27 @@ finished() { # <data folder> <how many> <seconds>
   return 1
 }
 
+hand() { "$work/hand" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
+sees() { # <name of the picture> <text, or several with |> [seconds]
+  local end=$((SECONDS + ${3:-15}))
+  while :; do
+    screencapture -x "$out/$1.png"; "$work/hand" read "$out/$1.png" | tr '\n' ' ' > "$work/text"
+    grep -qiE "$2" "$work/text" && return 0
+    [ "$SECONDS" -lt "$end" ] || { note "on the screen instead of '$2': $(cut -c1-600 "$work/text")"; return 1; }
+  done
+}
+press() { "$work/hand" press "$1" | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
+video_plays() { # the same spot in the middle of the window twice, a moment apart
+  hand key 49 0; sleep 1; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$out/$1-later.png"; hand key 49 0
+  ! cmp -s "$out/$1.png" "$out/$1-later.png"
+}
+under_the_voice() { # <what> <video with the song> <the same without>
+  read -r under heard seconds end longer < <("$work/sound" under "$2" "$3"); note "$1: ${under:-nothing} dB under the voice, heard in ${heard:-0} of ${seconds:-0} seconds, $end dB quieter at the end, length differs by $longer ms"
+  check "$1: 8 to 20 dB under the voice, fades out, same length" awk -v u="${under:-0}" -v e="${end:-0}" -v l="${longer:-99}" 'BEGIN { exit !(u >= 8 && u <= 20 && e >= 8 && l <= 1) }'
+}
+has_models() { [ -d "$work/$1/engine/models" ]; } # The speech recognition is downloaded once and goes from part to part.
+
+if [ "${PART:-all}" = all ]; then
 # Nothing in it yet, light and then dark.
 launch "$work/empty" ""; sleep 6; shot 0-empty-light; pkill -f "$exe"; sleep 2
 begun=$SECONDS
@@ -85,24 +106,6 @@ check "nothing keeps running after quitting" bash -c "! pgrep -f 'breezetake mcp
 
 mkdir -p "$work/drop/engine"; [ -d "$work/first/engine/models" ] && mv "$work/first/engine/models" "$work/drop/engine/"
 cp "$in/talk.mov" "$work/Dragged in.mov"
-hand() { "$work/hand" "$1" "Breezetake" "${@:2}" 2>&1 | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
-sees() { # <name of the picture> <text, or several with |> [seconds]
-  local end=$((SECONDS + ${3:-15}))
-  while :; do
-    screencapture -x "$out/$1.png"; "$work/hand" read "$out/$1.png" | tr '\n' ' ' > "$work/text"
-    grep -qiE "$2" "$work/text" && return 0
-    [ "$SECONDS" -lt "$end" ] || { note "on the screen instead of '$2': $(cut -c1-600 "$work/text")"; return 1; }
-  done
-}
-press() { "$work/hand" press "$1" | tee -a "$out/mouse.txt"; return "${PIPESTATUS[0]}"; }
-video_plays() { # the same spot in the middle of the window twice, a moment apart
-  hand key 49 0; sleep 1; screencapture -x "$out/$1.png"; sleep 1; screencapture -x "$out/$1-later.png"; hand key 49 0
-  ! cmp -s "$out/$1.png" "$out/$1-later.png"
-}
-under_the_voice() { # <what> <video with the song> <the same without>
-  read -r under heard seconds end longer < <("$work/sound" under "$2" "$3"); note "$1: ${under:-nothing} dB under the voice, heard in ${heard:-0} of ${seconds:-0} seconds, $end dB quieter at the end, length differs by $longer ms"
-  check "$1: 8 to 20 dB under the voice, fades out, same length" awk -v u="${under:-0}" -v e="${end:-0}" -v l="${longer:-99}" 'BEGIN { exit !(u >= 8 && u <= 20 && e >= 8 && l <= 1) }'
-}
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || defaults write -g AppleInterfaceStyle Dark
 # The places below are counted from the nearest corner of the window, which is as large as the screen allows.
 launch "$work/drop" "" "$in/face.mp4"; sleep 8; shot 3-one-video-dark
@@ -166,10 +169,12 @@ hand key 13 0 cmd; sleep 5
 if window_up; then fail "Command and W close the window when nothing is unfinished"; else pass "Command and W close the window when nothing is unfinished"; fi
 pkill -f "$exe"; sleep 2
 
+fi
+
 # B-roll, on one clip with and without it: the app suggests cards, one gets another design, and they are in the video.
-mkdir -p "$work/broll/engine"; mv "$work/drop/engine/models" "$work/broll/engine/"
+mkdir -p "$work/broll/engine"; has_models drop && mv "$work/drop/engine/models" "$work/broll/engine/"
 launch "$work/broll" "" "$in/broll.mp4"; sleep 10; shot 14-ready
-press "Make my video"; check "a video without B-roll, to compare with" finished "$work/broll" 1 1200
+press "Make my video"; check "a video without B-roll, to compare with" finished "$work/broll" 1 2400
 plain=$(ls "$work"/broll/finished/*.mp4)
 check "without B-roll there is no card in it" test -z "$("$work/hand" cards "$plain")"
 sleep 2; press "Add B-roll"; sleep 1; shot 14-switched-on; press "Make again"
@@ -178,19 +183,35 @@ note "suggested: $(tr '\n' ' ' < "$work/text" | cut -c1-400)"
 sleep 25; shot 14-stills
 press "Swap"; sleep 12; shot 14-swapped
 check "after Swap the list is still there" sees 14-swapped-list "Remove" 20
+# A line of the list begins with when its card comes: 0:03 Crossed out.
+listed=$("$work/hand" read "$out/14-swapped-list.png" | sed -nE 's/^0:([0-9][0-9]) [A-Z].*/\1/p' | tr '\n' ' '); note "cards are listed at: ${listed:-nowhere}"
 press "Finish the video"; check "the video with B-roll is made" finished "$work/broll" 2 1200
 sleep 2; shot 14-finished
 with=$(ls -t "$work"/broll/finished/*.mp4 | head -1); cp "$with" "$out/with-broll.mp4"; cp "$plain" "$out/without-broll.mp4"
+# Whatever its design, each card on the list is there when the video plays: the picture is another one than without
+# B-roll in the second and a half after its time, and there is more to read on it. Where nothing is listed, nothing differs.
+differs=$("$work/hand" differs "$with" "$plain"); note "the picture differs from the one without B-roll at: ${differs:-never}"
+check "nothing differs in the first two seconds, before the first card" bash -c "! grep -qE '^(0|1)\.[05]( |$)' <<< '$differs'"
+check "cards are listed" test "$(wc -w <<< "$listed")" -ge 2
+for at in $listed; do
+  at=$((10#$at)); last=$(tr ' ' '\n' <<< "$differs" | awk -v at="$at" '$1 != "" && $1 >= at && $1 <= at + 1.5 { t = $1 } END { print t }')
+  if [ -z "$last" ]; then fail "the card at 0:$(printf %02d "$at") is in the video"; continue; fi
+  "$work/hand" frame "$with" "$last" "$out/broll-card-$at.png"; "$work/hand" frame "$plain" "$last" "$out/broll-none-$at.png"
+  more=$("$work/hand" read "$out/broll-card-$at.png" | tr '\n' ' '); less=$("$work/hand" read "$out/broll-none-$at.png" | tr '\n' ' ')
+  note "at $last: $more| without B-roll: $less"
+  check "the card at 0:$(printf %02d "$at") is in the video, with its words" test "$(wc -w <<< "$more")" -ge $(($(wc -w <<< "$less") + 3))
+done
 on=$("$work/hand" cards "$with"); note "cards that fill the screen at: ${on:-never}"
 check "a card fills the screen for part of the video" test -n "$on"
-if [ -n "$on" ]; then
-  "$work/hand" frame "$with" "${on##* }" "$out/broll-card.png"
-  note "on the card: $("$work/hand" read "$out/broll-card.png" | tr '\n' ' ')"
-  check "the card has words on it" test "$("$work/hand" read "$out/broll-card.png" | wc -w)" -ge 4
-fi
+# Somebody who drags along the video, or cuts it in another app, gets the picture of that second.
+for made in "$plain" "$with"; do
+  wrong=$("$work/hand" jumps "$made"); check "every second of $([ "$made" = "$with" ] && echo "the video with B-roll" || echo "the video without it") can be jumped to" test -z "$wrong"
+  [ -z "$wrong" ] || note "jumping goes wrong at: $wrong"
+done
 check "the voice and the length stay the same" bash -c "'$work/sound' under '$with' '$plain' | awk '{ exit !(\$5 <= 1) }'"
 check "no problem was reported" test ! -s "$work/broll/cache/jobs/problems.log"
 pkill -f "$exe"; sleep 2
+[ "${PART:-all}" = all ] || { rm -f "$out/engine-now.log"; exit $bad; }
 mv "$work/broll/engine/models" "$work/drop/engine/"
 
 # The list of songs. First from the real GitHub. Until the songs are there, the app shows the list it brought.

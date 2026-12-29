@@ -6,9 +6,11 @@
 // place on the screen.
 // swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0 [cmd]
 //   | pull <app name> <x> <y> <to x> <to y> | look <screenshot> <x> <y>
-// `frame` saves the picture a video has at a second, and `cards` prints which seconds of a video, looked at every half
-// second, have the dark ground of a B-roll card in all four corners.
-//   | frame <video> <second> <picture> | cards <video>
+// `frame` saves the picture a video shows at a full or half second. The next three look at a video every half second and print seconds:
+// `cards` plays it through and prints where all four corners have the dark ground of a B-roll card, `differs` plays two
+// videos through and prints where their pictures are not the same, and `jumps` goes to each second by itself, as somebody
+// does who drags along the video, and prints where the Mac has no picture or not the one that plays there.
+//   | frame <video> <second> <picture> | cards <video> | differs <video> <video> | jumps <video>
 // `read` prints the text on a screenshot, `press` finds a text on the screen now and clicks it. With | between them,
 // any of several texts will do.
 //   | read <screenshot> | press <text>
@@ -52,30 +54,76 @@ func still(_ video: AVAsset, _ second: Double) -> CGImage? {
     maker.requestedTimeToleranceAfter = .zero
     return try? maker.copyCGImage(at: CMTime(seconds: second, preferredTimescale: 600), actualTime: nil)
 }
+/// A picture in 16 by 28 averages of red, green and blue, and whether its corners are the ground of a card.
+struct Look {
+    let dots: [UInt8]
+    let ground: Bool
+    init(_ picture: CGImage) {
+        func small(_ part: CGImage, _ w: Int, _ h: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            bytes.withUnsafeMutableBytes { room in
+                let paper = CGContext(data: room.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+                paper.interpolationQuality = .medium
+                paper.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            return bytes
+        }
+        dots = small(picture, 16, 28)
+        // The ground is #111216. A few levels are lost in the making.
+        let (w, h) = (picture.width, picture.height)
+        ground = [(8, 8), (w - 12, 8), (8, h - 12), (w - 12, h - 12)].allSatisfy { (x: Int, y: Int) -> Bool in
+            guard let part = picture.cropping(to: CGRect(x: x, y: y, width: 4, height: 4)) else { return false }
+            let c = small(part, 1, 1)
+            return abs(Int(c[0]) - 17) < 9 && abs(Int(c[1]) - 18) < 9 && abs(Int(c[2]) - 22) < 9
+        }
+    }
+    /// How far the most different of the dots are apart.
+    func apart(_ other: Look) -> Int { zip(dots, other.dots).map { abs(Int($0) - Int($1)) }.max() ?? 0 }
+}
+/// What a video shows at every half second when it plays from the start.
+func played(_ path: String, _ each: (Double, CGImage) -> Void = { _, _ in }) -> [Double: Look] {
+    let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+    guard let track = asset.tracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { print("no video in \(path)"); exit(2) }
+    let pictures = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+    reader.add(pictures); reader.startReading()
+    var (seen, next) = ([Double: Look](), 0.0)
+    let draw = CIContext()
+    while let sample = pictures.copyNextSampleBuffer() {
+        guard CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) >= next - 0.001, let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+        let picture = CIImage(cvPixelBuffer: buffer)
+        if let made = draw.createCGImage(picture, from: picture.extent) { seen[next] = Look(made); each(next, made) }
+        next += 0.5
+    }
+    guard reader.status == .completed, !seen.isEmpty else { print("\(path) does not play to its end: \(String(describing: reader.error))"); exit(2) }
+    return seen
+}
 if given[1] == "frame" {
-    guard let picture = still(AVURLAsset(url: URL(fileURLWithPath: owner)), Double(given[3])!),
-        let data = NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:]) else { print("no picture"); exit(2) }
+    var data: Data?
+    _ = played(owner) { if $0 == Double(given[3])! { data = NSBitmapImageRep(cgImage: $1).representation(using: .png, properties: [:]) } }
+    guard let data else { print("no picture"); exit(2) }
     try! data.write(to: URL(fileURLWithPath: given[4]))
     exit(0)
 }
-if given[1] == "cards" {
-    let video = AVURLAsset(url: URL(fileURLWithPath: owner))
+if ["cards", "differs", "jumps"].contains(given[1]) {
+    let plays = played(owner)
     var found: [String] = []
-    for half in 0..<Int(CMTimeGetSeconds(video.duration) * 2) {
-        guard let picture = still(video, Double(half) / 2) else { continue }
-        let (rep, w, h) = (NSBitmapImageRep(cgImage: picture), picture.width, picture.height)
-        // The ground is #111216. A few levels are lost in the making.
-        let corners: [(Int, Int)] = [(9, 9), (w - 10, 9), (9, h - 10), (w - 10, h - 10)]
-        let dark = corners.allSatisfy { (x: Int, y: Int) -> Bool in
-            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-            let red: Double = abs(Double(c.redComponent) * 255 - 17)
-            let green: Double = abs(Double(c.greenComponent) * 255 - 18)
-            let blue: Double = abs(Double(c.blueComponent) * 255 - 22)
-            return red < 9 && green < 9 && blue < 9
+    if given[1] == "cards" { found = plays.keys.sorted().filter { plays[$0]!.ground }.map { String($0) } }
+    if given[1] == "differs" {
+        let other = played(given[3])
+        for second in plays.keys.sorted() {
+            if let there = other[second], there.apart(plays[second]!) <= 40 { continue }
+            found.append(String(second))
         }
-        if dark { found.append(String(Double(half) / 2)) }
     }
-    print(found.joined(separator: " "))
+    if given[1] == "jumps" {
+        let video = AVURLAsset(url: URL(fileURLWithPath: owner))
+        for second in plays.keys.sorted() {
+            guard let picture = still(video, second) else { found.append("\(second) nothing"); continue }
+            let apart = Look(picture).apart(plays[second]!)
+            if apart > 40 { found.append("\(second) another picture (\(apart))") }
+        }
+    }
+    print(found.joined(separator: given[1] == "jumps" ? ", " : " "))
     exit(0)
 }
 
