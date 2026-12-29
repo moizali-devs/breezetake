@@ -65,9 +65,13 @@ if given[1] == "cards" {
         guard let picture = still(video, Double(half) / 2) else { continue }
         let (rep, w, h) = (NSBitmapImageRep(cgImage: picture), picture.width, picture.height)
         // The ground is #111216. A few levels are lost in the making.
-        let dark = [(9, 9), (w - 10, 9), (9, h - 10), (w - 10, h - 10)].allSatisfy { x, y in
+        let corners: [(Int, Int)] = [(9, 9), (w - 10, 9), (9, h - 10), (w - 10, h - 10)]
+        let dark = corners.allSatisfy { (x: Int, y: Int) -> Bool in
             guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-            return max(abs(c.redComponent * 255 - 17), abs(c.greenComponent * 255 - 18), abs(c.blueComponent * 255 - 22)) < 9
+            let red: Double = abs(Double(c.redComponent) * 255 - 17)
+            let green: Double = abs(Double(c.greenComponent) * 255 - 18)
+            let blue: Double = abs(Double(c.blueComponent) * 255 - 22)
+            return red < 9 && green < 9 && blue < 9
         }
         if dark { found.append(String(Double(half) / 2)) }
     }
