@@ -219,6 +219,10 @@ fn ends_sentence(word: &Word) -> bool {
     matches!(mark(word), '.' | '?' | '!' | '\u{2026}')
 }
 
+fn begins_sentence(words: &[Word], at: usize) -> bool {
+    at == 0 || ends_sentence(&words[at - 1])
+}
+
 /// The words as a card shows them: no comma or full stop at the end, a capital at the start.
 fn text(words: &[Word]) -> String {
     let all: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
@@ -334,7 +338,7 @@ fn listed(words: &[Word], from: usize, to: usize) -> Vec<(usize, usize)> {
         while start < to && ["and", "or", "then", "but"].contains(&plain(&words[start].text).as_str()) {
             start += 1;
         }
-        // "I have my own apartment, …": the list begins after the verb.
+        // "We have a small pond, …": the list begins after the verb.
         if run.is_empty() {
             let verb = (start..to.min(start + 3)).find(|&i| {
                 ["have", "need", "want", "with", "sell", "like", "are", "got", "is"]
@@ -534,23 +538,60 @@ fn turned(words: &[Word], at: usize) -> bool {
 /// The last word of `from..=to` before the start of a next sentence or the scrap after a comma.
 fn end_of(words: &[Word], from: usize, to: usize) -> usize {
     let last = |ends: fn(&Word) -> bool| (from + 2..to).rev().find(|&i| ends(&words[i]));
+    // "… a fresh coat. Tuesday," is "… a fresh coat."
+    if let Some(done) = last(ends_sentence).filter(|i| to - i <= 2 && !ends_sentence(&words[to])) {
+        return done;
+    }
     if mark(&words[to]) != ' ' {
         return to;
     }
     last(ends_sentence).or_else(|| last(|word| mark(word) != ' ').filter(|i| to - i <= 2)).unwrap_or(to)
 }
 
-/// Whether a card can begin with this word: a sentence or a part of one does. After any other cut it reads like a scrap.
+/// Words that hang on the one before them: "a book | that gives you advice", "the ones | who water early".
+const HANGS: [&str; 6] = ["that", "which", "who", "whose", "where", "than"];
+
+/// Words that go on with a part of a sentence, so nothing starts with them unless there is a comma before.
+#[rustfmt::skip]
+const GOES_ON: [&str; 27] = ["when", "if", "while", "until", "is", "are", "was", "were", "be", "am", "to", "of", "for", "with", "in",
+    "on", "at", "from", "by", "as", "into", "about", "has", "will", "would", "can", "or"];
+
+/// Whether a card can begin with this word: a sentence or a part of one does. After any other cut, or with a word that
+/// hangs on the one before, it reads like a scrap.
 fn begins(words: &[Word], at: usize) -> bool {
-    at == 0 || ends(words, at - 1)
+    let word = plain(&words[at].text);
+    let word = word.as_str();
+    let small = words[at].text.starts_with(char::is_lowercase);
+    // Speech recognition sometimes puts a full stop before an "is": "The shop on the corner. is …".
+    if at == 0 || ends_sentence(&words[at - 1]) && !(small && ["is", "are", "was", "were"].contains(&word)) {
+        return true;
+    }
+    let parted = mark(&words[at - 1]) != ' ';
+    let joined = ["and", "but", "because", "so", "or"].contains(&word);
+    let paused = words[at].start_us - words[at - 1].end_us > PAUSE_US;
+    if ["is", "are", "was", "were", "am", "of"].contains(&word) {
+        return false;
+    }
+    !HANGS.contains(&word) && (parted || joined || paused && !GOES_ON.contains(&word))
 }
 
-/// Whether a card can end with this word.
+/// Whether a card reads as something from this word on: not "or that keeps the wind out".
+fn opens(words: &[Word], at: usize) -> bool {
+    let hangs = words.get(at + 1).is_some_and(|word| HANGS.contains(&plain(&word.text).as_str()));
+    let joined = ["and", "but", "because", "so", "or"].contains(&plain(&words[at].text).as_str());
+    begins(words, at) && (begins_sentence(words, at) || !(joined && hangs))
+}
+
+/// Whether a card can end with this word: not when the next one hangs on it, nor when it leads to the next.
 fn ends(words: &[Word], at: usize) -> bool {
-    mark(&words[at]) != ' '
-        || words.get(at + 1).is_none_or(|next| {
-            next.start_us - words[at].end_us > PAUSE_US || JOINS.contains(&plain(&next.text).as_str())
-        }) && !JOINS.contains(&plain(&words[at].text).as_str())
+    if mark(&words[at]) != ' ' || at + 1 == words.len() {
+        return true;
+    }
+    let (word, next) = (plain(&words[at].text), plain(&words[at + 1].text));
+    let paused = words[at + 1].start_us - words[at].end_us > PAUSE_US;
+    let joined = JOINS.contains(&next.as_str());
+    let leads = JOINS.contains(&word.as_str()) || HOLDS.contains(&word.as_str());
+    (paused || joined) && !leads && !HANGS.contains(&next.as_str())
 }
 
 /// The last word a card shows of `from..=to`: where a part of the sentence ends, or else without small words that
@@ -563,13 +604,13 @@ fn whole(words: &[Word], from: usize, to: usize) -> usize {
     (from + 2..=end).rev().find(|&i| !is_small(&words[i])).unwrap_or(end)
 }
 
-/// Words that hold others together: "invest in their content", "time to make money".
+/// Words that hold others together: "spend time on their roses", "time to make tea".
 #[rustfmt::skip]
 const HOLDS: [&str; 26] = ["a", "an", "the", "of", "in", "on", "to", "for", "from", "with", "your", "their", "my", "our", "his",
     "her", "its", "into", "about", "at", "by", "make", "get", "every", "more", "no"];
 
 /// What a drawing is called: the clause its word is in, when that is short, or else the words that lead up to it.
-/// "They invest in their content" is "invest in their content".
+/// "They care for their garden" is "care for their garden".
 fn named(words: &[Word], at: usize, from: usize, to: usize) -> (usize, usize) {
     let joins = |i: usize| {
         JOINS.contains(&plain(&words[i].text).as_str()) && !["who", "where"].contains(&plain(&words[i].text).as_str())
@@ -588,7 +629,7 @@ fn named(words: &[Word], at: usize, from: usize, to: usize) -> (usize, usize) {
     if first > from && plain(&words[first - 1].text) == "how" {
         first -= 1;
     }
-    // "It showed me how high the levels are" is about how high they are.
+    // "He told me how tall the trees get" is about how tall they get.
     if let Some(how) = (first + 1..at).find(|&i| plain(&words[i].text) == "how") {
         first = how;
     }
@@ -597,7 +638,7 @@ fn named(words: &[Word], at: usize, from: usize, to: usize) -> (usize, usize) {
     while last > at && !kept && is_small(&words[last]) {
         last -= 1;
     }
-    // "The lesson I learned was" only begins to say something.
+    // "The rule we follow is" only begins to say something.
     let asks = |i: usize| ["who", "what", "how", "where", "why"].contains(&plain(&words[i].text).as_str());
     let starts =
         |i: usize| ["i", "you", "we", "they", "he", "she", "i've", "you're"].contains(&plain(&words[i].text).as_str());
@@ -658,6 +699,9 @@ pub fn content(kind: Kind, words: &[Word], from: usize, to: usize) -> Option<Con
             (!items.is_empty()).then(|| Content::List { items: items.iter().map(item).collect() })
         }
         Kind::Words => {
+            // "Or a tool that helps" is "a tool that helps".
+            let joined = !begins_sentence(words, from) && ["and", "or"].contains(&plain(&words[from].text).as_str());
+            let from = if joined && to > from + 2 { from + 1 } else { from };
             let to = whole(words, from, to);
             let keys = keys(words, from, to);
             (!turned(words, from) && to - from < 14 && !keys.is_empty()).then_some(Content::Words { from, to, keys })
@@ -666,23 +710,28 @@ pub fn content(kind: Kind, words: &[Word], from: usize, to: usize) -> Option<Con
             let to = end_of(words, from, to);
             let (mut first, mut last) = sentence(words, from);
             last = last.max(to);
-            // A long sentence is shown from this part on.
+            // A long sentence is shown from this part on, or from a little earlier when this is no place to begin.
             if last - first > 20 {
-                first = from;
+                first = (first..=from).rev().find(|&i| opens(words, i) && to - i.min(to) <= 18).unwrap_or(from);
                 let most = last.min(first + 18);
                 last = (first + 6..=most)
                     .rev()
                     .find(|&i| mark(&words[i]) != ' ')
-                    .unwrap_or(whole(words, first, most))
+                    .unwrap_or_else(|| whole(words, first, most))
                     .max(to);
+            }
+            if first > sentence(words, from).0 && ["and", "or"].contains(&plain(&words[first].text).as_str()) {
+                first += 1;
             }
             let marked = whole(words, from, to).min(from + PHRASE - 1);
             // All of it marked is nothing marked.
             // Nor is the half of "they don't do this and that" that sounds like they do.
-            let most = turned(words, from) || (marked + 1 - from) * 5 >= (last + 1 - first) * 4;
+            // A mark on a scrap says no more than its key words do.
+            let scrap = !begins(words, from) || !ends(words, marked);
+            let most = scrap || turned(words, from) || (marked + 1 - from) * 5 >= (last + 1 - first) * 4;
             let keys = if most { keys(words, from, marked) } else { (from..=marked).collect() };
             let rude = words[first..=last].iter().any(|word| RUDE.contains(&plain(&word.text).as_str()));
-            (last - first >= 7 && last - first <= 40 && !rude).then(|| Content::Quote { from: first, to: last, keys })
+            (last - first >= 7 && last - first <= 40 && !rude).then_some(Content::Quote { from: first, to: last, keys })
         }
         Kind::Question => {
             let asked = (from..=to).find(|&i| mark(&words[i]) == '?')?;
@@ -710,7 +759,8 @@ pub fn content(kind: Kind, words: &[Word], from: usize, to: usize) -> Option<Con
         Kind::Drawing => {
             let (drawing, at) = drawn(words, from, to)?;
             let (first, last) = named(words, at, from, to);
-            if turned(words, first) {
+            // "Haven't written" is no name for anything.
+            if turned(words, first) || plain(&words[first].text).ends_with("n't") {
                 return None;
             }
             Some(Content::Drawing { drawing, text: text(&words[first..=last]) })
@@ -750,7 +800,7 @@ fn phrases(words: &[Word]) -> Vec<(usize, usize)> {
     let mut start = 0;
     while start < words.len() {
         let end = sentence(words, start).1;
-        // The places this sentence can be cut after, best ones first when it has to be.
+        // The places this sentence can be cut after.
         let breaks: Vec<usize> = (start..end)
             .filter(|&i| {
                 mark(&words[i]) != ' '
@@ -760,8 +810,9 @@ fn phrases(words: &[Word]) -> Vec<(usize, usize)> {
             .collect();
         let mut from = start;
         while end - from >= PHRASE {
-            // The last break that leaves neither side a scrap.
-            let cut = breaks.iter().copied().rfind(|&i| i >= from + 2 && i < from + PHRASE && end - i >= 2);
+            // The last break that leaves neither side a scrap, and that cuts no phrase in two when there is one.
+            let near = || breaks.iter().copied().filter(|&i| i >= from + 2 && i < from + PHRASE && end - i >= 2);
+            let cut = near().rfind(|&i| ends(words, i) && begins(words, i + 1)).or_else(|| near().next_back());
             // Without one, after a word that says something and before one that does not: "… stick | to one thing".
             let most = (from + PHRASE - 3).min(end - 2);
             let between = |i: &usize| !is_small(&words[*i]) && is_small(&words[i + 1]);
@@ -915,11 +966,16 @@ pub fn propose(words: &[Word], duration_us: i64, room: impl Fn(usize, usize, Des
             let Some(content) = content(design.kind, words, wish.from, to) else { return false };
             let good = match content {
                 // One word under a drawing says too little.
-                Content::Drawing { text, .. } => text.contains(' ') && begins(words, wish.from),
+                Content::Drawing { text, .. } => text.contains(' ') && opens(words, wish.from),
                 // Neither do "That might be" and "and not just seeds".
                 Content::Words { from, to, .. } => {
                     let joined = usize::from(JOINS.contains(&plain(&words[from].text).as_str()));
-                    begins(words, from) && ends(words, to) && to + 1 - from >= 4 + joined
+                    opens(words, wish.from) && ends(words, to) && to + 1 - from >= 4 + joined
+                }
+                Content::Quote { from, to, .. } => {
+                    // Without its "or" it still begins where it can.
+                    let cut = from > 0 && ["and", "or"].contains(&plain(&words[from - 1].text).as_str());
+                    opens(words, if cut { from - 1 } else { from }) && ends(words, to)
                 }
                 _ => true,
             };
@@ -1052,8 +1108,8 @@ pub(crate) mod tests {
         visuals.iter().map(|v| (v.design.kind, v.design.full, text(&words[v.from..=v.to]))).collect()
     }
 
-    const TIPS: &str = "Most people get their garden wrong in the first year. The ones who make it do these three \
-        things. Number one, they focus on soil and not just seeds. Good soil holds water for 48 hours and feeds the \
+    const TIPS: &str = "Most people get their garden wrong in the first year. Those with full beds in June have three habits \
+        in common. Number one, they feed the soil. Good soil holds water for 48 hours and feeds the \
         roots. Number two, they plan the whole season. They write down what grew, what failed, and what surprised \
         them. Number three, you need to water early. Don't water in the hot afternoon sun. You lose 40% of it before \
         it reaches a single root. So what will you plant first? You only need a pot, a window, and some patience. \
@@ -1063,7 +1119,7 @@ pub(crate) mod tests {
     fn steps_are_named_in_a_few_words() {
         let words = said(TIPS);
         let named: Vec<String> = steps(&words).iter().map(|s| text(&words[s.from..=s.to])).collect();
-        assert_eq!(named, ["Focus on soil", "Plan the whole season", "Water early"]);
+        assert_eq!(named, ["Feed the soil", "Plan the whole season", "Water early"]);
         let words =
             said("Step one, raking the dry leaves. It is easy. Number two, captions. Fine. Four, no. Three, music.");
         let named: Vec<(usize, String)> =
@@ -1106,8 +1162,8 @@ pub(crate) mod tests {
             }
         };
         assert_eq!(
-            items("Rake the dry leaves, add captions, add B-roll, and add music."),
-            ["Rake the dry leaves", "Add captions", "Add B-roll", "Add music"]
+            items("Rake the dry leaves, trim the hedge, feed the hens, and lock the gate."),
+            ["Rake the dry leaves", "Trim the hedge", "Feed the hens", "Lock the gate"]
         );
         assert_eq!(
             items("I have my own shed, my own pond, my own hens."),
@@ -1127,9 +1183,9 @@ pub(crate) mod tests {
             }
         };
         let said = |tag: &str, text: &str| Some((tag.to_owned(), text.to_owned()));
-        assert_eq!(not("Don't aim to win at the start."), said("Don't", "Aim to win at the start"));
-        assert_eq!(not("Gardens are not a quick scheme."), said("Not", "A quick scheme"));
-        assert_eq!(not("Focus on soil and not just seeds."), None);
+        assert_eq!(not("Don't dig in the frozen ground."), said("Don't", "Dig in the frozen ground"));
+        assert_eq!(not("A hedge is not a proper fence."), said("Not", "A proper fence"));
+        assert_eq!(not("Mind the roots and not just the leaves."), None);
         assert_eq!(not("I don't know him."), None);
     }
 
@@ -1170,27 +1226,30 @@ pub(crate) mod tests {
                 _ => String::new(),
             }
         };
-        assert_eq!(called("They invest in their content."), "Invest in their content");
+        assert_eq!(called("They spend Sundays on their photos."), "Spend Sundays on their photos");
         assert_eq!(
-            called("They look at what other winners are doing and they copy it."),
-            "Look at what other winners are doing"
+            called("They ask how the old growers got such results and they try it."),
+            "How the old growers got such results"
         );
-        assert_eq!(called("Nobody knows who you are."), "Nobody knows who you are");
+        assert_eq!(called("Nobody asks where the seeds went."), "Nobody asks where the seeds went");
         assert_eq!(
             called("The gardener next door slowly builds up a good relationship with every single neighbour."),
             "Good relationship"
         );
-        assert_eq!(called("It showed me how high the levels are."), "How high the levels are");
-        assert_eq!(called("They never dig deep and buy as many plants as they can."), "");
-        assert_eq!(called("I think the lesson I kind of learned here was not to worry."), "Lesson");
+        assert_eq!(
+            called("He told me how high the prices climb in spring sales."),
+            "How high the prices climb in spring sales"
+        );
+        assert_eq!(called("They never dig in winter and buy a new spade each spring."), "");
+        assert_eq!(called("Then the lesson we should all take home is to wait."), "Lesson");
     }
 
     #[test]
     fn nothing_is_shown_twice() {
         let words = said(
-            "This is only the start of it all. Even buying a small shed like a wooden one, a book that gives you \
-             advice or a tool that makes your beds look a lot better. Then it rains for days on end over here. Tidy \
-             beds look a lot better with a tool. And that is all there is to say about it, so go out now.",
+            "This is only the start of it all. Borrow a wheelbarrow with a soft tyre, a rake that reaches under \
+             hedges or a fork that turns heavy clay into fine crumbs. Then it rains for days on end over here. Heavy \
+             clay turns into fine crumbs with a fork. And that is all there is to say about it, so go out now.",
         );
         for room in [true, false] {
             let visuals = propose(&words, end(&words), |_, _, design| design.full || room);
@@ -1201,9 +1260,9 @@ pub(crate) mod tests {
                 }
             }
         }
-        let words = said("Even buying a small shed like a wooden one, a book that gives you good advice.");
-        let quote = Visual { from: 0, to: 8, design: full(Kind::Words) };
-        let whole = Visual { from: 9, to: 15, design: full(Kind::Quote) };
+        let words = said("Borrow a big wheelbarrow with a soft tyre, a rake that reaches under old hedges.");
+        let quote = Visual { from: 0, to: 6, design: full(Kind::Words) };
+        let whole = Visual { from: 7, to: 13, design: full(Kind::Quote) };
         assert!(alike(&words, &quote, &whole), "the quote shows all of the sentence");
     }
 
@@ -1226,7 +1285,7 @@ pub(crate) mod tests {
     #[test]
     fn a_short_clip_gets_more_than_one() {
         let words = said(
-            "They say that it is pretty likely that the rain comes, or that the wind picks up a lot, and you \
+            "The forecast says the rain comes in from the west, or the wind picks up a lot, and you \
             then have to put every pot inside before the night.",
         );
         assert!(end(&words) < 11_000_000);
@@ -1237,12 +1296,77 @@ pub(crate) mod tests {
     #[test]
     fn a_card_is_no_scrap_of_a_sentence() {
         let words = said(
-            "They do these things. That might be. Most of the number one gardeners stick to one kind of rose. \
-            They never plant twenty different seeds and hope for as many flowers as they possibly can. That is it.",
+            "They dig here often. That might be. Nearly every prize grower I met keeps to a single kind of rose. \
+            Nobody there fills a small bed with ten sorts and expects a tidy show by August. That is it.",
         );
         for visual in propose(&words, end(&words), |_, _, design| design.full) {
             if let Some(Content::Words { from, to, .. }) = content(visual.design.kind, &words, visual.from, visual.to) {
                 assert!(begins(&words, from) && ends(&words, to) && to - from >= 3, "{}", text(&words[from..=to]));
+            }
+        }
+    }
+
+    #[test]
+    fn no_card_is_cut_out_of_a_phrase() {
+        let words = said(
+            "Rent a small greenhouse with glass walls, a guide that shows you mistakes or a hose that makes your watering a lot less work.",
+        );
+        let at = |word: &str, nth: usize| words.iter().enumerate().filter(|(_, w)| w.text == word).nth(nth).unwrap().0;
+        // Not "that shows you mistakes or a hose".
+        for nth in [0, 1] {
+            assert!(!begins(&words, at("that", nth)) && !ends(&words, at("that", nth) - 1));
+        }
+        assert!(begins(&words, at("a", 1)) && ends(&words, at("mistakes", 0)) && begins(&words, at("or", 0)));
+        let cut: Vec<String> = phrases(&words).iter().map(|(a, b)| text(&words[*a..=*b])).collect();
+        assert_eq!(
+            cut,
+            [
+                "Rent a small greenhouse with glass walls",
+                "A guide that shows you mistakes",
+                "Or a hose that makes your watering a lot less work"
+            ]
+        );
+        let late = said("The gate got a fresh coat. Tuesday, is when the paint should dry.");
+        assert_eq!(end_of(&late, 0, 6), 5);
+        assert!(!begins(&late, 7), "is when");
+        let both = said("We like walls that keep the wind out or that hold the warmth.");
+        assert!(begins(&both, 8) && !opens(&both, 8), "or that hold the warmth");
+        // The "or" stays with the speaker.
+        let (from, to) = (at("or", 0), words.len() - 1);
+        let Some(Content::Words { from: first, .. }) = content(Kind::Words, &words, from, to) else { panic!() };
+        assert_eq!(first, from + 1);
+
+        let talks = [
+            TIPS,
+            "Rent a small greenhouse with glass walls, a guide that shows you mistakes or a hose that makes your \
+             watering a lot less work. The people who stop at our fence say that it looks like a park which nobody \
+             has to weed. It is a place where the whole street comes to sit when the evenings get long and warm. We \
+             built it for less than a used car would cost you and it took us three weekends in the rain.",
+            "He wants to have a bench that stands in the sun for most of the day because the wall that we painted \
+             last year keeps the wind out. Ask the ones who planted early what they would do again. They say the \
+             beds that get the most light are the ones that need you the least once the roots are deep enough.",
+        ];
+        for talk in talks {
+            let words = said(talk);
+            for room in [true, false] {
+                for visual in propose(&words, end(&words), |_, _, design| design.full || room) {
+                    let card = content(visual.design.kind, &words, visual.from, visual.to);
+                    let (from, to) = match card {
+                        Some(Content::Words { to, .. }) => (visual.from, to),
+                        Some(Content::Quote { from, to, .. }) => (from, to),
+                        _ => continue,
+                    };
+                    let shown = text(&words[from..=to]);
+                    assert!(
+                        from == 0
+                            || ends_sentence(&words[from - 1])
+                            || !HANGS.contains(&plain(&words[from].text).as_str()),
+                        "{shown}"
+                    );
+                    let next = words.get(to + 1).map(|word| plain(&word.text)).unwrap_or_default();
+                    assert!(mark(&words[to]) != ' ' || !HANGS.contains(&next.as_str()), "{shown} | {next}");
+                    assert!(mark(&words[to]) != ' ' || !HOLDS.contains(&plain(&words[to].text).as_str()), "{shown}");
+                }
             }
         }
     }

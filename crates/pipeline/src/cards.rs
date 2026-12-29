@@ -182,6 +182,9 @@ impl Card<'_> {
         if let Some(last) = texts.last_mut().filter(|_| !paper) {
             *last = last.trim_end_matches(['.', ',', ';', ':', '\u{2026}']).to_owned();
         }
+        if let Some(last) = texts.last_mut().filter(|_| !quote) {
+            *last = last.trim_end_matches([',', ';', ':']).to_owned();
+        }
         // What begins in the middle of a sentence stays as it was said.
         let begins = from == 0 || self.words[from - 1].text.trim_end_matches(['"', '\'']).ends_with(['.', '?', '!']);
         if let Some(first) = texts.first_mut().filter(|_| begins) {
@@ -210,15 +213,19 @@ impl Card<'_> {
                     if !key {
                         return self.line(&text, size, weight, color);
                     }
-                    let pad = json!([self.u(size * 0.26), self.u(size * 0.14)]);
-                    let mut mark = json!({"type": "stack", "fill": YELLOW, "radius": self.u(4.0), "padding": pad,
-                        "children": [self.line(&text, size, weight, INK)]});
-                    mark["enter"] = json!({"preset": "wipe", "at": at, "dur": 0.2});
-                    let below = json!({"type": "stack", "padding": pad, "children": [self.line(&text, size, weight, color)]});
-                    json!({"type": "group", "children": [below, mark]})
+                    // The mark reaches a little past its words, which stay where they would be without it. So every line
+                    // begins at the same place, also before its words are said.
+                    let pad = size * 0.15;
+                    let wide = width(&text, size, weight) + size * 0.03;
+                    json!({"type": "group", "w": self.u(wide), "children": [
+                        {"type": "stack", "place": "left", "children": [self.line(&text, size, weight, color)]},
+                        {"type": "stack", "place": "center", "w": self.u(wide + 2.0 * pad), "fill": YELLOW, "radius": self.u(4.0),
+                            "padding": [self.u(size * 0.26), self.u(pad)], "children": [self.line(&text, size, weight, INK)],
+                            "enter": {"preset": "wipe", "at": at, "dur": 0.2}},
+                    ]})
                 })
                 .collect();
-            let row = json!({"type": "row", "gap": self.u(space * 0.75), "align": "center", "h": self.u(size * 1.24), "children": nodes});
+            let row = json!({"type": "row", "gap": self.u(space), "align": "center", "h": self.u(size * 1.24), "children": nodes});
             if paper { row } else { self.enter(row, self.when(from + range.start)) }
         });
         self.stack(size * if paper { 0.08 } else { 0.2 }, "start", rows.collect())
@@ -532,8 +539,8 @@ mod tests {
 
     #[test]
     fn a_card_over_the_talk_is_as_high_as_it_says() {
-        let words = said("Even buying a small shed like a wooden one, a book that gives you good advice.");
-        let content = broll::content(Kind::Quote, &words, 0, 8).unwrap();
+        let words = said("Borrow a big heavy wheelbarrow with a soft tyre, a rake that reaches under old hedges.");
+        let content = broll::content(Kind::Quote, &words, 0, 7).unwrap();
         let high = height(&content, &words, PHONE, true);
         // Three or four lines of 38 to 46 and the paper around them.
         assert!((180.0..330.0).contains(&high), "{high}");
@@ -546,6 +553,36 @@ mod tests {
         let half = scene["artboard"]["h"].as_f64().unwrap() * 1.25 / 1920.0 / 2.0;
         assert!((transform["y"].as_f64().unwrap() + 835.0 / 1920.0 + half - 0.7).abs() < 0.001);
         assert_eq!(scene["root"]["children"][0]["place"], "bottom");
+    }
+
+    #[test]
+    fn a_mark_moves_no_words() {
+        let words = said("Every spring the birds come back to the oldest apple tree near our kitchen window.");
+        let zone = Zone { top: 0.12, bottom: 0.7, low: false, tight: false };
+        let mut marked = 0;
+        for (from, to) in [(0, 5), (3, 9), (8, 14), (0, 14)] {
+            let content = Content::Quote { from: 0, to: 14, keys: (from..=to).collect() };
+            let (scene, _) = scene(&content, false, &words, (0, 5_000_000), zone, PHONE);
+            let mut left = vec![&scene["root"]];
+            while let Some(node) = left.pop() {
+                left.extend(node["children"].as_array().into_iter().flatten());
+                if node["type"] != "group" || node["children"][1]["enter"]["preset"] != "wipe" {
+                    continue;
+                }
+                // As wide as its words, with the mark past them on both sides alike.
+                let wide = |node: &Value| node["w"].as_f64().unwrap();
+                let (piece, mark) = (node, &node["children"][1]);
+                assert_eq!((&node["children"][0]["place"], &mark["place"]), (&json!("left"), &json!("center")));
+                assert!((wide(mark) - wide(piece) - 2.0 * mark["padding"][1].as_f64().unwrap()).abs() < 0.03);
+                let line = &mark["children"][0];
+                let words = width(line["text"].as_str().unwrap(), line["size"].as_f64().unwrap(), 600);
+                assert!((0.0..3.0).contains(&(wide(piece) - words)), "{words} in {}", wide(piece));
+                // The engine takes no padding below zero.
+                assert!(node.get("padding").is_none());
+                marked += 1;
+            }
+        }
+        assert!(marked >= 4, "{marked}");
     }
 
     #[test]

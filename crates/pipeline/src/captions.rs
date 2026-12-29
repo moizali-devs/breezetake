@@ -197,20 +197,20 @@ mod tests {
     #[test]
     fn captions_break_at_sentences_and_keep_names_whole() {
         let words =
-            speech("Anyone who tells you that TikTok Shop is dead is trying to gatekeep. I manage creators.", 280_000);
+            speech("Whoever told Anna the Garden Shop had closed was having a laugh. I walk past it daily.", 280_000);
         for look in [Look::Classic, Look::Quiet, Look::Box] {
-            let found = split(&words, look::captions(look), &["TikTok Shop".into()], 10_000_000);
+            let found = split(&words, look::captions(look), &["Garden Shop".into()], 10_000_000);
             let texts = texts(&found);
-            assert!(texts.iter().any(|t| t.contains("TikTok Shop")), "{texts:?}");
-            assert!(texts.iter().any(|t| t.ends_with("gatekeep")), "{texts:?}");
-            assert!(!texts.iter().any(|t| t.contains("gatekeep. I")), "{texts:?}");
+            assert!(texts.iter().any(|t| t.contains("Garden Shop")), "{texts:?}");
+            assert!(texts.iter().any(|t| t.ends_with("laugh")), "{texts:?}");
+            assert!(!texts.iter().any(|t| t.contains("laugh. I")), "{texts:?}");
         }
     }
 
     #[test]
     fn no_caption_flashes_by_in_fast_speech() {
         let words = speech(
-            "Now I was fired up. Now it is not in a bad way but in a good way so if they do it I can do it",
+            "So we ran for it. By ten it had got a bit dark and the way up was wet so we sat on a log to eat a pie",
             120_000,
         );
         for look in [Look::Classic, Look::Quiet, Look::Box] {

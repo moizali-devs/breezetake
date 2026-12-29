@@ -166,9 +166,9 @@ hand key 13 0 cmd; sleep 5
 if window_up; then fail "Command and W close the window when nothing is unfinished"; else pass "Command and W close the window when nothing is unfinished"; fi
 pkill -f "$exe"; sleep 2
 
-# B-roll, on the same clip with and without it: the app suggests cards, one gets another design, and they are in the video.
+# B-roll, on one clip with and without it: the app suggests cards, one gets another design, and they are in the video.
 mkdir -p "$work/broll/engine"; mv "$work/drop/engine/models" "$work/broll/engine/"
-launch "$work/broll" "" "$in/face.mp4"; sleep 10; shot 14-ready
+launch "$work/broll" "" "$in/broll.mp4"; sleep 10; shot 14-ready
 press "Make my video"; check "a video without B-roll, to compare with" finished "$work/broll" 1 1200
 plain=$(ls "$work"/broll/finished/*.mp4)
 check "without B-roll there is no card in it" test -z "$("$work/hand" cards "$plain")"
