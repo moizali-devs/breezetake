@@ -166,6 +166,33 @@ hand key 13 0 cmd; sleep 5
 if window_up; then fail "Command and W close the window when nothing is unfinished"; else pass "Command and W close the window when nothing is unfinished"; fi
 pkill -f "$exe"; sleep 2
 
+# B-roll, on the same clip with and without it: the app suggests cards, one gets another design, and they are in the video.
+mkdir -p "$work/broll/engine"; mv "$work/drop/engine/models" "$work/broll/engine/"
+launch "$work/broll" "" "$in/face.mp4"; sleep 10; shot 14-ready
+press "Make my video"; check "a video without B-roll, to compare with" finished "$work/broll" 1 1200
+plain=$(ls "$work"/broll/finished/*.mp4)
+check "without B-roll there is no card in it" test -z "$("$work/hand" cards "$plain")"
+sleep 2; press "Add B-roll"; sleep 1; shot 14-switched-on; press "Make again"
+check "with B-roll it stops and shows what it suggests" sees 14-suggested "Swap" 1200
+note "suggested: $(tr '\n' ' ' < "$work/text" | cut -c1-400)"
+sleep 25; shot 14-stills
+press "Swap"; sleep 12; shot 14-swapped
+check "after Swap the list is still there" sees 14-swapped-list "Remove" 20
+press "Finish the video"; check "the video with B-roll is made" finished "$work/broll" 2 1200
+sleep 2; shot 14-finished
+with=$(ls -t "$work"/broll/finished/*.mp4 | head -1); cp "$with" "$out/with-broll.mp4"; cp "$plain" "$out/without-broll.mp4"
+on=$("$work/hand" cards "$with"); note "cards that fill the screen at: ${on:-never}"
+check "a card fills the screen for part of the video" test -n "$on"
+if [ -n "$on" ]; then
+  "$work/hand" frame "$with" "${on##* }" "$out/broll-card.png"
+  note "on the card: $("$work/hand" read "$out/broll-card.png" | tr '\n' ' ')"
+  check "the card has words on it" test "$("$work/hand" read "$out/broll-card.png" | wc -w)" -ge 4
+fi
+check "the voice and the length stay the same" bash -c "'$work/sound' under '$with' '$plain' | awk '{ exit !(\$5 <= 1) }'"
+check "no problem was reported" test ! -s "$work/broll/cache/jobs/problems.log"
+pkill -f "$exe"; sleep 2
+mv "$work/broll/engine/models" "$work/drop/engine/"
+
 # The list of songs. First from the real GitHub. Until the songs are there, the app shows the list it brought.
 . "$here/github.sh"
 # Refused songs are problems too; only new ones count for the next video.

@@ -218,6 +218,11 @@ pub fn face_top(faces: &[Face]) -> Option<f64> {
     at_share(faces.iter().map(|f| f.forehead()).collect(), 0.05)
 }
 
+/// Below every chin but the odd one, as [`caption_y`] sees them.
+pub fn face_bottom(faces: &[Face]) -> Option<f64> {
+    at_share(faces.iter().map(|f| f.chin()).collect(), 0.97)
+}
+
 /// The middle of the captions as a share of the picture's height: one place for the whole video, under the chin
 /// also when the speaker leans in, and above the text TikTok and Instagram put at the bottom.
 pub fn caption_y(faces: &[Face], look: Look, canvas: Canvas) -> f64 {
@@ -226,8 +231,7 @@ pub fn caption_y(faces: &[Face], look: Look, canvas: Canvas) -> f64 {
         return 0.93 - half;
     }
     let lowest = 0.80 - half;
-    let chin = at_share(faces.iter().map(|f| f.chin()).collect(), 0.97);
-    chin.map_or(0.74, |chin| chin + 0.006 + half).clamp(0.725_f64.min(lowest), lowest)
+    face_bottom(faces).map_or(0.74, |chin| chin + 0.006 + half).clamp(0.725_f64.min(lowest), lowest)
 }
 
 /// Half the height of the tallest caption, with a little air, as a share of the picture's height.

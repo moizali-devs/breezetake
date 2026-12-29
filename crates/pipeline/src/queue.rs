@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::broll::{self, Design, Kind, Visual};
+use crate::broll::{Design, Kind, Visual};
 use crate::engine::{CANCELLED, EngineConfig};
 use crate::look::{Canvas, Face, Spot};
 use crate::music::Music;
@@ -16,7 +16,7 @@ use crate::preview::{self, Preview};
 use crate::settings::Settings;
 use crate::settings::{Cuts, Look};
 use crate::songs::{self, Begin, Rows, Song, Songs};
-use crate::stages::{self, Clip, Clipped, Extras, Job, Prepared, Study};
+use crate::stages::{self, Clip, Clipped, Extras, Job, Prepared, Stage, Study};
 use crate::{Word, errors, files, models};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -234,6 +234,12 @@ impl Entry {
         found
     }
 
+    /// Where cards can go in this video.
+    fn stage(&self) -> Option<Stage> {
+        let settings = self.settings.clone().unwrap_or_default();
+        self.prepared.as_ref().map(|prepared| Stage::new(prepared, &self.card.title, &settings))
+    }
+
     /// Each visual with its time and a text that says all that its still depends on.
     fn timed(&self) -> Vec<Timed> {
         let Some(prepared) = &self.prepared else { return Vec::new() };
@@ -253,10 +259,14 @@ impl Entry {
 
     fn broll_cards(&self) -> Vec<BrollCard> {
         let timed = self.timed();
+        let stage = if self.shots.is_empty() { None } else { self.stage() };
         let card = |shot: &Shot| {
             let now = timed.iter().find(|(id, ..)| *id == shot.id);
             let time = now.and_then(|(_, _, time, _)| *time);
-            let designs = |(from, to)| self.prepared.as_ref().map_or(0, |p| broll::designs(&p.words, from, to).len());
+            let designs = |(from, to)| match (&self.prepared, &stage) {
+                (Some(prepared), Some(stage)) => stage.designs(&prepared.words, from, to).len(),
+                _ => 0,
+            };
             BrollCard {
                 id: shot.id,
                 design: shot.design,
@@ -794,10 +804,13 @@ impl Queue {
     }
 
     /// Changes the list of visuals, which is there while the words are shown.
-    fn shots(&self, id: u64, change: impl FnOnce(&mut Vec<Shot>, &Prepared)) {
+    fn shots(&self, id: u64, change: impl FnOnce(&mut Vec<Shot>, &Prepared, &Stage)) {
         self.shared.change(id, |entry| {
-            if let Some(prepared) = entry.prepared.as_ref().filter(|_| entry.card.status == Status::Checking) {
-                change(&mut entry.shots, prepared);
+            let stage = entry.stage();
+            if let (Some(prepared), Some(stage)) =
+                (entry.prepared.as_ref().filter(|_| entry.card.status == Status::Checking), stage)
+            {
+                change(&mut entry.shots, prepared, &stage);
             }
         });
     }
@@ -806,12 +819,12 @@ impl Queue {
     pub fn add_broll(&self, id: u64, files: Vec<PathBuf>) {
         let files: Vec<_> = if files.is_empty() { vec![None] } else { files.into_iter().map(Some).collect() };
         let new = |file| Shot::new(self.shared.next.fetch_add(1, Ordering::Relaxed), file);
-        self.shots(id, |shots, _| shots.extend(files.into_iter().map(new)));
+        self.shots(id, |shots, _, _| shots.extend(files.into_iter().map(new)));
     }
 
     /// Shows a visual from the start of one word to the end of another.
     pub fn place_broll(&self, id: u64, shot: u64, from: usize, to: usize) {
-        self.shots(id, |shots, prepared| {
+        self.shots(id, |shots, prepared, stage| {
             let (from, to) = (from.min(to), from.max(to));
             let anchor = |word| Anchor::new(word, &prepared.words, &prepared.kept);
             let (Some(first), Some(last)) = (anchor(from), anchor(to)) else { return };
@@ -822,7 +835,7 @@ impl Queue {
             shot.off = false;
             if shot.file.is_none() {
                 // The design stays when it fits the new words too.
-                let fits = broll::designs(&prepared.words, from, to);
+                let fits = stage.designs(&prepared.words, from, to);
                 shot.design = shot.design.filter(|design| fits.contains(design)).or(fits.first().copied());
             }
         });
@@ -830,14 +843,14 @@ impl Queue {
 
     /// Shows a visual in the next design that fits its words, and after the last in the first again.
     pub fn swap_broll(&self, id: u64, shot: u64) {
-        self.shots(id, |shots, prepared| {
+        self.shots(id, |shots, prepared, stage| {
             let Some(shot) = shots.iter_mut().find(|one| one.id == shot) else { return };
             let (Some((from, to)), Some(design)) = (shot.words, shot.design) else { return };
             if shot.file.is_some() {
                 shot.design = Some(Design { full: !design.full, ..design });
                 return;
             }
-            let fits = broll::designs(&prepared.words, from, to);
+            let fits = stage.designs(&prepared.words, from, to);
             let next = fits.iter().position(|one| *one == design).map_or(0, |at| at + 1);
             shot.design = fits.get(next).or(fits.first()).copied().or(shot.design);
         });
@@ -845,7 +858,7 @@ impl Queue {
 
     /// Leaves a visual out, or takes it in again. One that never got words is gone.
     pub fn turn_broll(&self, id: u64, shot: u64, on: bool) {
-        self.shots(id, |shots, _| {
+        self.shots(id, |shots, _, _| {
             shots.retain(|one| one.id != shot || one.words.is_some());
             if let Some(shot) = shots.iter_mut().find(|one| one.id == shot) {
                 shot.off = !on;

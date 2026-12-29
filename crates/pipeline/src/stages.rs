@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::broll::{self, Kind, Visual};
+use crate::broll::{self, Content, Design, Kind, Visual};
 use crate::cards::{self, Zone};
 use crate::engine::{CANCELLED, Engine, EngineConfig};
 use crate::look::{self, Canvas, Face, PhotoPlace, Spot};
@@ -508,19 +508,22 @@ pub struct Stage {
     title_until_us: i64,
     caption_y: f64,
     face_top: Option<f64>,
+    /// Below every chin.
+    face_bottom: Option<f64>,
     look: Look,
     canvas: Canvas,
 }
 
 impl Stage {
     pub fn new(prepared: &Prepared, title: &str, settings: &Settings) -> Self {
-        let canvas = Canvas { width: prepared.clip.width, height: prepared.clip.height };
+        let canvas = Canvas { width: prepared.clip.width.max(1), height: prepared.clip.height.max(1) };
         let face_top = look::face_top(&prepared.faces);
         Self {
             title: look::title(title, settings.look, canvas, face_top),
             title_until_us: title_stays(settings, prepared.duration_us),
             caption_y: look::caption_y(&prepared.faces, settings.look, canvas),
             face_top,
+            face_bottom: look::face_bottom(&prepared.faces),
             look: settings.look,
             canvas,
         }
@@ -529,7 +532,7 @@ impl Stage {
     fn zone(&self, start_us: i64) -> Zone {
         let title = self.title.as_ref().filter(|_| start_us < self.title_until_us);
         let (top, bottom) = look::between(title, self.caption_y, self.look, self.canvas);
-        Zone { top, bottom }
+        Zone { top, bottom, low: false, tight: false }
     }
 
     /// The part above the speaker's head, if a card fits there. Without a face found nobody knows where that is.
@@ -540,9 +543,44 @@ impl Stage {
             .then_some(Zone { bottom, ..zone })
     }
 
-    /// Whether a card can be shown at this time with the speaker still visible.
-    pub fn room(&self, start_us: i64) -> bool {
-        self.above(start_us).is_some()
+    /// The part between the speaker's chin and the captions, for a head that sits high in the picture.
+    fn below(&self, start_us: i64) -> Option<Zone> {
+        let zone = self.zone(start_us);
+        let top = (self.face_bottom? + 0.008).max(zone.top);
+        // A little more air above the captions than a title has.
+        let bottom = zone.bottom - 0.006;
+        (bottom > top).then_some(Zone { top, bottom, low: true, ..zone })
+    }
+
+    /// The part below the chin when a picture is still large enough there.
+    fn picture_below(&self, start_us: i64) -> Option<Zone> {
+        let least = 260.0 * self.canvas.unit() / self.canvas.height as f64;
+        self.below(start_us).filter(|zone| zone.bottom - zone.top >= least)
+    }
+
+    /// Where this card goes with the speaker still visible: above the head, or else below the chin. None if it fits
+    /// neither, also with small letters; it fills the screen then.
+    fn beside(&self, content: &Content, words: &[Word], start_us: i64) -> Option<Zone> {
+        let places = [self.above(start_us), self.below(start_us)];
+        [false, true].into_iter().find_map(|tight| {
+            let high =
+                cards::height(content, words, self.canvas, tight) * self.canvas.unit() / self.canvas.height as f64;
+            let zone = places.into_iter().flatten().find(|zone| zone.bottom - zone.top >= high)?;
+            Some(Zone { tight, ..zone })
+        })
+    }
+
+    /// Every design these words can have in this video, the best first.
+    pub fn designs(&self, words: &[Word], from: usize, to: usize) -> Vec<Design> {
+        let mut designs = broll::designs(words, from, to);
+        designs.retain(|design| self.fits(words, from, to, *design));
+        designs
+    }
+
+    /// Whether this design of these words can be shown as it is meant.
+    pub fn fits(&self, words: &[Word], from: usize, to: usize, design: Design) -> bool {
+        let Some(content) = broll::content(design.kind, words, from, to) else { return false };
+        design.full || self.beside(&content, words, words[from].start_us).is_some()
     }
 }
 
@@ -554,7 +592,8 @@ fn title_stays(settings: &Settings, duration_us: i64) -> i64 {
 /// The visuals proposed for a video.
 pub fn propose(prepared: &Prepared, title: &str, settings: &Settings) -> Vec<Visual> {
     let stage = Stage::new(prepared, title, settings);
-    broll::propose(&prepared.words, prepared.duration_us, |at| stage.room(at))
+    let fits = |from, to, design| stage.fits(&prepared.words, from, to, design);
+    broll::propose(&prepared.words, prepared.duration_us, fits)
 }
 
 /// When each photo is on screen, sorted by word.
@@ -614,13 +653,14 @@ fn add_broll(
                 long = long.min(number(&asset, "durationUs"));
             }
             let size = (number(&asset, "width").max(1), number(&asset, "height").max(1));
-            let above = stage.above(start).filter(|_| !design.full);
+            let above = if design.full { None } else { stage.above(start).or_else(|| stage.picture_below(start)) };
             let place = if design.full {
                 // All of the screen: what does not fit is cut off at two sides.
                 let (x, y) = (canvas.width as f64 / size.0 as f64, canvas.height as f64 / size.1 as f64);
                 json!({"x": 0, "y": 0, "scale": x.max(y) / x.min(y), "rotation": 0, "opacity": 1})
             } else {
-                // Whole, above the speaker's head. Without room there it gets a dark picture behind it, as a card does.
+                // Whole, above the speaker's head or below the chin. Without room there it gets a dark picture behind it,
+                // as a card does.
                 let zone = above.unwrap_or(stage.zone(start));
                 let at = look::photo_between(size, (zone.top, zone.bottom), canvas);
                 if above.is_none() {
@@ -633,10 +673,10 @@ fn add_broll(
         }
         let place = extras.fixes.map_or(Some((from, to)), |fixes| captions::place(from, to, fixes));
         let Some(content) = place.and_then(|(from, to)| broll::content(design.kind, words, from, to)) else { continue };
-        let above = stage.above(start).filter(|_| !design.full);
-        let full = above.is_none();
-        let (scene, transform) =
-            cards::scene(&content, full, words, (start, long), above.unwrap_or(stage.zone(start)), canvas);
+        let beside = if design.full { None } else { stage.beside(&content, words, start) };
+        let full = beside.is_none();
+        let zone = beside.unwrap_or(stage.zone(start));
+        let (scene, transform) = cards::scene(&content, full, words, (start, long), zone, canvas);
         if full {
             behind.push(dark(start, long));
         }

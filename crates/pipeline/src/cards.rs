@@ -81,11 +81,44 @@ fn fit(words: &[&str], sizes: &[(f64, usize)], weight: u16, line: f64) -> (f64, 
 pub struct Zone {
     pub top: f64,
     pub bottom: f64,
+    /// A card over the talk is at the bottom of it, right above the captions, and not at the top.
+    pub low: bool,
+    /// Little room: smaller letters.
+    pub tight: bool,
 }
 
 /// Phone-shaped as the engine sees it: it draws graphics a quarter larger there, and in the part apps leave free.
 fn vertical(canvas: Canvas) -> bool {
     canvas.height as f64 >= canvas.width as f64 * 1.7
+}
+
+/// How high a node is, in units of the engine: a line of text is as high as its capitals.
+fn tall(node: &Value) -> f64 {
+    let number = |key: &str| node[key].as_f64();
+    let below = |key: &str| node[key].as_array().into_iter().flatten().map(tall);
+    let inside = match node["type"].as_str() {
+        Some("text" | "number") => number("size").unwrap_or(0.0) * 0.7,
+        Some("stack") => {
+            let gaps = below("children").count().saturating_sub(1) as f64 * number("gap").unwrap_or(0.0);
+            below("children").sum::<f64>() + gaps
+        }
+        // A line through a text is as high as the text.
+        Some("path") if node["on"].is_string() => 0.0,
+        _ => below("children").fold(0.0, f64::max),
+    };
+    number("h").unwrap_or(inside + 2.0 * node["padding"][0].as_f64().unwrap_or(0.0))
+}
+
+/// How high a card over the talk is, in pixels of a picture 1080 on its short side.
+pub fn height(content: &Content, words: &[Word], canvas: Canvas, tight: bool) -> f64 {
+    let card = Card { words, start_us: 0, seconds: 3.0, unit: 1.0, tight };
+    let line = if vertical(canvas) { 720.0 } else { over_line(canvas) };
+    tall(&card.node(content, false, line).0)
+}
+
+/// The width of a card over the talk of a picture that is no phone's.
+fn over_line(canvas: Canvas) -> f64 {
+    (canvas.width as f64 / canvas.unit() * 0.86).min(1000.0)
 }
 
 /// Builds the nodes of one card.
@@ -95,6 +128,8 @@ struct Card<'a> {
     seconds: f64,
     /// Pixels of a 1080-wide picture per unit of the engine.
     unit: f64,
+    /// With small letters, for little room over the talk.
+    tight: bool,
 }
 
 impl Card<'_> {
@@ -136,10 +171,14 @@ impl Card<'_> {
         sizes: &[(f64, usize)],
         weight: u16,
         line: f64,
-        paper: bool,
+        (paper, quote): (bool, bool),
     ) -> Value {
         let (from, to) = range;
         let mut texts: Vec<String> = self.words[from..=to].iter().map(|w| w.text.clone()).collect();
+        // A quote that stops before the sentence does says so.
+        if let Some(last) = texts.last_mut().filter(|last| quote && !last.ends_with(['.', '?', '!', '"', '\u{2026}'])) {
+            *last = format!("{}\u{2026}", last.trim_end_matches([',', ';', ':']));
+        }
         if let Some(last) = texts.last_mut().filter(|_| !paper) {
             *last = last.trim_end_matches(['.', ',', ';', ':', '\u{2026}']).to_owned();
         }
@@ -201,10 +240,18 @@ impl Card<'_> {
             "strokeWidth": self.u(stroke), "enter": {"preset": "draw", "at": at, "dur": 0.7}})
     }
 
-    fn list(&self, items: &[Item], line: f64) -> Value {
+    fn list(&self, items: &[Item], full: bool, line: f64) -> Value {
         // Every row as large as the longest allows.
-        let sizes = [(68.0, 1), (62.0, 1), (56.0, 1), (62.0, 2), (54.0, 2), (46.0, 3)];
-        let beside = line - 84.0;
+        let sizes = if full {
+            [(68.0, 1), (62.0, 1), (56.0, 1), (62.0, 2), (54.0, 2), (46.0, 3)]
+        } else {
+            [(56.0, 1), (50.0, 1), (46.0, 1), (40.0, 1), (42.0, 2), (38.0, 3)]
+        };
+        let indent = if full { 84.0 } else { 62.0 };
+        let ink = if full { WHITE } else { INK };
+        // The number of what is said now stands out: yellow on dark, black on white.
+        let now = if full { YELLOW } else { INK };
+        let beside = line - indent;
         let fits = |(size, most): &(f64, usize)| {
             items.iter().all(|item| {
                 let words: Vec<&str> = item.text.split(' ').collect();
@@ -216,12 +263,17 @@ impl Card<'_> {
         let rows = items.iter().enumerate().map(|(i, item)| {
             let words: Vec<&str> = item.text.split(' ').collect();
             let lines = wrap(&words, size, 600, beside);
-            let texts = lines.into_iter().map(|range| self.line(&words[range].join(" "), size, 600, WHITE)).collect();
-            let number = json!({"type": "group", "w": self.u(84.0), "children": [self.line(&format!("{}", i + 1), size, 600, if i == last { YELLOW } else { GREY })]});
+            let texts = lines.into_iter().map(|range| self.line(&words[range].join(" "), size, 600, ink)).collect();
+            let number = json!({"type": "group", "w": self.u(indent), "children": [self.line(&format!("{}", i + 1), size, 600, if i == last { now } else { GREY })]});
             let row = json!({"type": "row", "gap": 0, "align": "start", "children": [number, self.stack(size * 0.5, "start", texts)]});
             self.enter(row, item.at.map_or(0.0, |at| self.when(at)))
         });
-        self.stack(if items.len() > 4 { 72.0 } else { 88.0 }, "start", rows.collect())
+        let gap = match (full, items.len() > 4) {
+            (true, true) => 72.0,
+            (true, false) => 88.0,
+            (false, _) => 36.0,
+        };
+        self.stack(gap, "start", rows.collect())
     }
 
     /// The node of a card and whether it is centred, or begins at the left.
@@ -237,21 +289,45 @@ impl Card<'_> {
                 rows.extend(lines.into_iter().map(|range| self.line(&words[range].join(" "), size, 700, WHITE)));
                 (self.stack(44.0, "start", rows), false)
             }
-            Content::List { items } => (self.list(items, line), false),
-            Content::Words { from, to, keys } => (self.lines((*from, *to), keys, large, 700, line, false), false),
+            Content::List { items } if !full => {
+                let mut list = self.white(self.list(items, false, line - 80.0));
+                list["w"] = json!(self.u(line));
+                (list, true)
+            }
+            Content::List { items } => (self.list(items, true, line), false),
+            // Over the talk all of it is there at once, and its key words are marked as they are said.
+            Content::Words { from, to, keys } | Content::Question { from, to, keys } if !full => {
+                let sizes: &[(f64, usize)] = match self.tight {
+                    false => &[(64.0, 2), (58.0, 3), (52.0, 4), (46.0, 5)],
+                    true => &[(54.0, 2), (48.0, 2), (44.0, 3), (40.0, 4)],
+                };
+                (self.white(self.lines((*from, *to), keys, sizes, 600, line - 72.0, (true, false))), true)
+            }
+            Content::Words { from, to, keys } => {
+                (self.lines((*from, *to), keys, large, 700, line, (false, false)), false)
+            }
             Content::Question { from, to, keys } => {
-                let asked = self.lines((*from, *to), keys, large, 700, line, false);
+                let asked = self.lines((*from, *to), keys, large, 700, line, (false, false));
                 let sign = "M26 30 C26 4 76 4 76 32 C76 52 50 50 50 72 M50 94 V95";
                 (self.stack(60.0, "start", vec![self.drawing(sign, 170.0, YELLOW, 18.0, 0.0), asked]), false)
             }
             Content::Quote { from, to, keys } => {
-                let sizes = [(58.0, 6), (52.0, 8), (46.0, 10), (40.0, 14), (34.0, 20)];
-                let mut paper = self.lines((*from, *to), keys, &sizes, 600, line - 80.0, true);
+                let large = [(58.0, 6), (52.0, 8), (46.0, 10), (40.0, 14), (34.0, 20)];
+                let sizes: &[(f64, usize)] = match (full, self.tight) {
+                    (true, _) => &large,
+                    (false, false) => &[(56.0, 3), (50.0, 4), (46.0, 5), (42.0, 8)],
+                    (false, true) => &[(46.0, 3), (42.0, 4), (38.0, 5), (36.0, 8)],
+                };
+                let mut paper = self.lines((*from, *to), keys, sizes, 600, line - 80.0, (true, true));
                 paper["fill"] = json!(PAPER);
                 paper["radius"] = json!(self.u(26.0));
                 paper["padding"] = json!([self.u(44.0), self.u(40.0)]);
                 paper["w"] = json!(self.u(line));
-                (paper, false)
+                if !full {
+                    paper["radius"] = json!(self.u(22.0));
+                    paper["padding"] = json!([self.u(32.0), self.u(40.0)]);
+                }
+                (paper, !full)
             }
             Content::Number { value, label, at } => {
                 // Counts up to the number while it is being said.
@@ -279,15 +355,24 @@ impl Card<'_> {
             }
             Content::Not { tag, text, done } => {
                 let words: Vec<&str> = text.split(' ').collect();
-                let (size, lines) = fit(&words, large, 700, line);
-                let mut tag = self.stack(0.0, "center", vec![self.line(tag, 56.0, 700, WHITE)]);
+                let small: &[(f64, usize)] = match self.tight {
+                    false => &[(64.0, 2), (58.0, 3), (50.0, 4)],
+                    true => &[(52.0, 1), (46.0, 2), (42.0, 3), (38.0, 4)],
+                };
+                let (size, lines) = match full {
+                    true => fit(&words, large, 700, line),
+                    false => fit(&words, small, 700, line - 72.0),
+                };
+                let ink = if full { WHITE } else { INK };
+                let (large, pad) = if full { (56.0, [26.0, 28.0]) } else { (36.0, [16.0, 18.0]) };
+                let mut tag = self.stack(0.0, "center", vec![self.line(tag, large, 700, WHITE)]);
                 tag["fill"] = json!(RED);
-                tag["padding"] = json!([self.u(26.0), self.u(28.0)]);
+                tag["padding"] = json!([self.u(pad[0]), self.u(pad[1])]);
                 // Struck out as it is said, the last line a moment before the card leaves.
                 let end = self.when(*done).min(self.seconds - 0.9).max(0.3);
                 let many = lines.len() as f64;
                 let rows = lines.into_iter().enumerate().map(|(i, range)| {
-                    let mut text = self.line(&words[range].join(" "), size, 700, WHITE);
+                    let mut text = self.line(&words[range].join(" "), size, 700, ink);
                     let id = format!("line{i}");
                     text["id"] = json!(id);
                     let at = end * (i as f64 + 1.0) / many;
@@ -297,7 +382,11 @@ impl Card<'_> {
                     json!({"type": "group", "children": [text, strike]})
                 });
                 let rows = self.stack(size * 0.5, "start", rows.collect());
-                (self.stack(56.0, "start", vec![tag, rows]), false)
+                if full {
+                    (self.stack(56.0, "start", vec![tag, rows]), false)
+                } else {
+                    (self.white(self.stack(28.0, "start", vec![tag, rows])), true)
+                }
             }
             Content::Drawing { drawing, text, .. } => {
                 let words: Vec<&str> = text.split(' ').collect();
@@ -310,9 +399,14 @@ impl Card<'_> {
                     rows.extend(lines.into_iter().map(|range| self.line(&words[range].join(" "), size, 700, WHITE)));
                     return (self.stack(44.0, "start", rows), false);
                 }
-                let (size, lines) = fit(&words, &[(60.0, 1), (52.0, 1), (46.0, 2), (40.0, 3)], 600, line - 220.0);
+                let sizes: &[(f64, usize)] = match self.tight {
+                    false => &[(64.0, 1), (58.0, 2), (52.0, 3), (46.0, 4)],
+                    true => &[(60.0, 1), (52.0, 1), (46.0, 2), (40.0, 3)],
+                };
+                let side = if self.tight { 92.0 } else { 116.0 };
+                let (size, lines) = fit(&words, sizes, 600, line - 128.0 - side);
                 let rows = lines.into_iter().map(|range| self.line(&words[range].join(" "), size, 600, INK)).collect();
-                let drawing = self.drawing(drawing.path, 92.0, INK, 8.0, 0.0);
+                let drawing = self.drawing(drawing.path, side, INK, side * 0.087, 0.0);
                 let row = json!({"type": "row", "gap": self.u(28.0), "align": "center", "children": [drawing, self.stack(size * 0.45, "start", rows)]});
                 (self.white(row), true)
             }
@@ -338,13 +432,15 @@ pub fn scene(
     canvas: Canvas,
 ) -> (Value, Value) {
     let tall = vertical(canvas);
-    let card = Card { words, start_us, seconds: long_us as f64 / 1e6, unit: if tall { 1.25 } else { 1.0 } };
+    let card =
+        Card { words, start_us, seconds: long_us as f64 / 1e6, unit: if tall { 1.25 } else { 1.0 }, tight: zone.tight };
     let high = canvas.height as f64 / canvas.unit();
     let wide = canvas.width as f64 / canvas.unit();
     // On a phone from 78 on the left to the buttons on the right, centred ones as far from both sides.
     let line = |centred: bool| match (tall, centred) {
         (true, false) => 804.0,
         (true, true) => 720.0,
+        (false, _) if !full => over_line(canvas),
         (false, _) => (wide * 0.86).min(1300.0),
     };
     let (_, centred) = card.node(content, full, line(false));
@@ -354,10 +450,15 @@ pub fn scene(
     let most = if tall { high * 0.609 } else { high * 0.9 };
     let (middle_x, middle_y) = if tall { (480.0 / 1080.0, 835.0 / 1920.0) } else { (0.5, 0.5) };
     let long = room.min(most);
-    // Over the talk a card hangs from the top. One that fills the screen sits a little above the middle of its room.
-    let top = zone.top + if full { (room - long) / high * 0.4 } else { 0.0 };
+    // Over the talk a card hangs from the top or stands on the captions. One that fills the screen sits a little above
+    // the middle of its room.
+    let top = match (full, zone.low) {
+        (true, _) => zone.top + (room - long) / high * 0.4,
+        (false, true) => zone.bottom - long / high,
+        (false, false) => zone.top,
+    };
     let (place, x) = match (full, centred) {
-        (false, _) => ("top", 0.5),
+        (false, _) => (if zone.low { "bottom" } else { "top" }, 0.5),
         (true, true) => ("center", 0.5),
         (true, false) => (if tall { "topLeft" } else { "left" }, if tall { 480.0 / 1080.0 } else { 0.5 }),
     };
@@ -401,7 +502,7 @@ mod tests {
                 for (from, to) in [(0, 6), (7, 14), (7, words.len() - 1), (15, words.len() - 1)] {
                     let Some(content) = broll::content(kind, &words, from, to) else { continue };
                     for full in [true, false] {
-                        let zone = Zone { top: 0.12, bottom: 0.7 };
+                        let zone = Zone { top: 0.12, bottom: 0.7, low: false, tight: false };
                         let (scene, _) = scene(&content, full, &words, (0, 3_000_000), zone, canvas);
                         let mut found = Vec::new();
                         texts(&scene["root"], &mut found);
@@ -421,7 +522,8 @@ mod tests {
         let words = said("This is a plain sentence about gardens.");
         let content = broll::content(Kind::Words, &words, 0, 6).unwrap();
         for (top, bottom) in [(0.12, 0.7), (0.3, 0.65), (0.1, 0.78)] {
-            let (scene, transform) = scene(&content, true, &words, (0, 2_000_000), Zone { top, bottom }, PHONE);
+            let (scene, transform) =
+                scene(&content, true, &words, (0, 2_000_000), Zone { top, bottom, low: false, tight: false }, PHONE);
             let half = scene["artboard"]["h"].as_f64().unwrap() * 1.25 / 1920.0 / 2.0;
             let middle = transform["y"].as_f64().unwrap() + 835.0 / 1920.0;
             assert!(middle - half > top - 0.001 && middle + half < bottom + 0.001, "{top} {bottom}: {middle} {half}");
@@ -429,10 +531,28 @@ mod tests {
     }
 
     #[test]
+    fn a_card_over_the_talk_is_as_high_as_it_says() {
+        let words = said("Even buying a small shed like a wooden one, a book that gives you good advice.");
+        let content = broll::content(Kind::Quote, &words, 0, 8).unwrap();
+        let high = height(&content, &words, PHONE, true);
+        // Three or four lines of 38 to 46 and the paper around them.
+        assert!((180.0..330.0).contains(&high), "{high}");
+        let label = broll::Content::Step { text: "1. Water early".into() };
+        assert!(height(&content, &words, PHONE, false) > high);
+        assert!(height(&label, &words, PHONE, true) <= SMALLEST);
+        // A low one stands on the bottom of its zone.
+        let zone = Zone { top: 0.5, bottom: 0.7, low: true, tight: true };
+        let (scene, transform) = scene(&content, false, &words, (0, 3_000_000), zone, PHONE);
+        let half = scene["artboard"]["h"].as_f64().unwrap() * 1.25 / 1920.0 / 2.0;
+        assert!((transform["y"].as_f64().unwrap() + 835.0 / 1920.0 + half - 0.7).abs() < 0.001);
+        assert_eq!(scene["root"]["children"][0]["place"], "bottom");
+    }
+
+    #[test]
     fn things_come_in_when_they_are_said() {
         let words = said("Cut the space, add captions, add music.");
         let content = broll::content(Kind::List, &words, 0, 6).unwrap();
-        let zone = Zone { top: 0.12, bottom: 0.7 };
+        let zone = Zone { top: 0.12, bottom: 0.7, low: false, tight: false };
         let (scene, _) = scene(&content, true, &words, (0, 3_000_000), zone, PHONE);
         let rows = scene["root"]["children"][0]["children"][0]["children"].as_array().unwrap();
         let at: Vec<f64> = rows.iter().map(|row| row["enter"]["at"].as_f64().unwrap_or(0.0)).collect();

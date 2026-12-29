@@ -6,9 +6,13 @@
 // place on the screen.
 // swift mouse.swift drag <app name> <x> <y> <file> | click <app name> <x> <y> | key <app name> <code> 0 [cmd]
 //   | pull <app name> <x> <y> <to x> <to y> | look <screenshot> <x> <y>
+// `frame` saves the picture a video has at a second, and `cards` prints which seconds of a video, looked at every half
+// second, have the dark ground of a B-roll card in all four corners.
+//   | frame <video> <second> <picture> | cards <video>
 // `read` prints the text on a screenshot, `press` finds a text on the screen now and clicks it. With | between them,
 // any of several texts will do.
 //   | read <screenshot> | press <text>
+import AVFoundation
 import AppKit
 import Vision
 
@@ -37,6 +41,37 @@ if given[1] == "look" {
     let dots = Double(picture.pixelsWide) / Double(NSScreen.screens[0].frame.width)
     guard let colour = picture.colorAt(x: Int(Double(given[3])! * dots), y: Int(Double(given[4])! * dots))?.usingColorSpace(.sRGB) else { print("no colour"); exit(2) }
     print(Int(colour.redComponent * 255), Int(colour.greenComponent * 255), Int(colour.blueComponent * 255))
+    exit(0)
+}
+
+/// The picture of a video at a second.
+func still(_ video: AVAsset, _ second: Double) -> CGImage? {
+    let maker = AVAssetImageGenerator(asset: video)
+    maker.appliesPreferredTrackTransform = true
+    maker.requestedTimeToleranceBefore = .zero
+    maker.requestedTimeToleranceAfter = .zero
+    return try? maker.copyCGImage(at: CMTime(seconds: second, preferredTimescale: 600), actualTime: nil)
+}
+if given[1] == "frame" {
+    guard let picture = still(AVURLAsset(url: URL(fileURLWithPath: owner)), Double(given[3])!),
+        let data = NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:]) else { print("no picture"); exit(2) }
+    try! data.write(to: URL(fileURLWithPath: given[4]))
+    exit(0)
+}
+if given[1] == "cards" {
+    let video = AVURLAsset(url: URL(fileURLWithPath: owner))
+    var found: [String] = []
+    for half in 0..<Int(CMTimeGetSeconds(video.duration) * 2) {
+        guard let picture = still(video, Double(half) / 2) else { continue }
+        let (rep, w, h) = (NSBitmapImageRep(cgImage: picture), picture.width, picture.height)
+        // The ground is #111216. A few levels are lost in the making.
+        let dark = [(9, 9), (w - 10, 9), (9, h - 10), (w - 10, h - 10)].allSatisfy { x, y in
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return max(abs(c.redComponent * 255 - 17), abs(c.greenComponent * 255 - 18), abs(c.blueComponent * 255 - 22)) < 9
+        }
+        if dark { found.append(String(Double(half) / 2)) }
+    }
+    print(found.joined(separator: " "))
     exit(0)
 }
 

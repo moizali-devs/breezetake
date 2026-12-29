@@ -82,7 +82,9 @@ On a Mac: `⌘O` adds videos, `⇧⌘O` adds photos, `⌘↩` makes the video, `
 
 - A visual belongs to spoken words, as a photo does. It starts with the first and leaves with the last.
 - One shows at a time. Photos you placed come first, then the B-roll you placed yourself, then what the app suggested. The list says when one is left out for that.
-- A card goes above your head when there is room, and otherwise fills the screen on a dark ground. It does not cover your face, the captions or the buttons on the right.
+- A card over the video goes above your head, or between your chin and the captions when your head is high in the picture. It does not cover your face, the captions or the buttons on the right. Without room for it, and for some designs always, the card fills the screen on a dark ground.
+- Cards that fill the screen take turns with cards that leave you in the picture. What only fills a gap is left out before you would be hidden for more than half of the video.
+- The same words are not suggested twice.
 - Your own picture or clip fills the screen, or with **Swap** is shown whole and smaller. The sound of a clip is not used.
 - The suggestions come from fixed rules, not from an AI, so a short or very plain talk gets few of them.
 - Your own files are not copied, so leave them where they are until the video is made.
@@ -157,7 +159,7 @@ What was measured for version 0.7.0, on real phone clips and on made-up ones. Ro
 | **Speed** | The three clips, 200 seconds of video, took 141 seconds on a Windows PC with a graphics card (0.2.0) |
 | **Same as before** | (0.4.0; the engine and the layout did not change since) Two exports with five photos that nobody dragged match 0.3.1 byte for byte. Five without photos, with all three looks and both cut styles, matched 0.2.0 and 0.3.0 (0.3.1) |
 | **Music** | Under one 37 second clip the songs were 14 dB (two test tones and a real song) and 16 dB (a very soft song) below the voice. Length and picture stayed exactly the same. Without a song, exports of two clips match 0.5.0 byte for byte. Checked in the window on Windows: changing songs while others still download, two videos with different songs, own songs from MP3 with a cover, WAV, FLAC, OGG, AIFF, M4A and a video, no internet, damaged and missing files. Not yet tried on a Mac (0.6.0) |
-| **B-roll** | Switched off, exports of three clips match 0.6.0 byte for byte, with and without a song. Checked in the window on Windows with upright and landscape clips: suggestions, swap, remove, put back, a new card, own picture, own clip and a damaged file, together with a title, a photo and a song. Not yet tried on a Mac (0.7.0) |
+| **B-roll** | Switched off, four exports of three clips match 0.6.0 byte for byte, with and without a song. Checked in the window on Windows with upright and landscape clips: suggestions, swap, remove, put back, a new card, own picture, own clip and a damaged file, together with a title, a photo and a song. 67 tests of its rules. The Mac test has a B-roll part of its own (0.7.0) |
 | **Dragged photos** | (0.4.0) Tall, wide and see-through photos, dragged and resized with the mouse on an upright and a landscape video: in the export every edge was within 1 pixel of its planned place, and within 3 of what the window showed, on a 1080p picture |
 | **Preview** | Once the pauses are cut, title and captions sit within 4 pixels of the export on a 1080 wide picture: the three clips in all three looks, four moments each (0.3.1) |
 | **Motion** | 60 frames a second, none dropped, while the window changes to the word page, on the same PC (0.3.1) |

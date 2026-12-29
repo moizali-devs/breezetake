@@ -128,8 +128,10 @@ const FIRST_US: i64 = 1_900_000;
 const LAST_US: i64 = 1_200_000;
 /// A silence this long ends a phrase also without a comma.
 const PAUSE_US: i64 = 600_000;
-/// The most words on one card.
-const PHRASE: usize = 9;
+/// The most words on one card: most sentences, whole.
+const PHRASE: usize = 12;
+/// The most of the video that its cards may hide the speaker for.
+const HIDDEN: f64 = 0.5;
 
 #[rustfmt::skip]
 static DRAWINGS: [Drawing; 18] = [
@@ -173,7 +175,7 @@ static DRAWINGS: [Drawing; 18] = [
 
 /// Words that carry no meaning of their own.
 #[rustfmt::skip]
-const SMALL: [&str; 143] = [
+const SMALL: [&str; 149] = [
     "a", "an", "the", "and", "or", "but", "so", "if", "then", "than", "that", "this", "these", "those", "there", "here",
     "i", "i'm", "i've", "i'd", "i'll", "you", "you're", "you've", "your", "yours", "we", "we're", "our", "us", "he", "she", "it", "it's",
     "its", "they", "they're", "them", "their", "my", "me", "his", "her", "is", "are", "was", "were", "be", "been", "being", "am",
@@ -182,7 +184,7 @@ const SMALL: [&str; 143] = [
     "not", "no", "just", "very", "really", "even", "also", "only", "more", "most", "much", "many", "some", "any", "all", "every",
     "what", "when", "where", "who", "why", "how", "which", "because", "while", "now", "well", "like", "that's", "what's", "get", "got",
     "go", "going", "gonna", "want", "wanna", "make", "it'll", "actually", "kind", "thing",
-    "called", "quite", "there's", "maybe", "probably", "hopefully", "potentially", "literally", "lot", "thought", "think", "something", "anything", "actual", "too", "again",
+    "called", "quite", "there's", "maybe", "probably", "hopefully", "potentially", "literally", "lot", "thought", "think", "something", "anything", "actual", "too", "again", "might", "may", "before", "ever", "always", "still",
 ];
 
 /// Words a card can break before.
@@ -474,7 +476,7 @@ fn negated(words: &[Word], from: usize, to: usize) -> Option<(&'static str, usiz
         while end > at && mark(&words[end]) == ' ' && is_small(&words[end]) {
             end -= 1;
         }
-        let enough = end >= at + 3 && end <= at + PHRASE && !more.contains(&next.as_str());
+        let enough = end >= at + 3 && end <= at + 9 && !more.contains(&next.as_str());
         (enough && (at + 1..=end).any(|i| !is_small(&words[i]))).then_some((tag, at + 1, end))
     })
 }
@@ -503,10 +505,10 @@ fn keys(words: &[Word], from: usize, to: usize) -> Vec<usize> {
         return Vec::new();
     };
     let (mut first, mut last) = (top, top);
-    if first > from && weight(first - 1) >= 1.4 && mark(&words[first - 1]) == ' ' {
+    while first > from && last - first < 2 && weight(first - 1) >= 1.3 && mark(&words[first - 1]) == ' ' {
         first -= 1;
     }
-    if last < to && last - first < 2 && weight(last + 1) >= 1.4 && mark(&words[last]) == ' ' {
+    if last < to && last - first < 2 && weight(last + 1) >= 1.3 && mark(&words[last]) == ' ' {
         last += 1;
     }
     (first..=last).collect()
@@ -520,6 +522,15 @@ fn drawn(words: &[Word], from: usize, to: usize) -> Option<(&'static Drawing, us
     })
 }
 
+/// Whether a "don't" or "never" earlier in this part of the sentence turns around what is said from `at` on: "They
+/// never cut back roses and feed them in winter". Alone it would say the opposite.
+fn turned(words: &[Word], at: usize) -> bool {
+    let before = words[..at].iter().rev().take_while(|word| mark(word) == ' ');
+    before
+        .map(|word| plain(&word.text))
+        .any(|word| ["not", "never", "no", "nobody"].contains(&word.as_str()) || word.ends_with("n't"))
+}
+
 /// The last word of `from..=to` before the start of a next sentence or the scrap after a comma.
 fn end_of(words: &[Word], from: usize, to: usize) -> usize {
     let last = |ends: fn(&Word) -> bool| (from + 2..to).rev().find(|&i| ends(&words[i]));
@@ -529,13 +540,83 @@ fn end_of(words: &[Word], from: usize, to: usize) -> usize {
     last(ends_sentence).or_else(|| last(|word| mark(word) != ' ').filter(|i| to - i <= 2)).unwrap_or(to)
 }
 
-/// The last word a card shows of `from..=to`, without small words a sentence does not end with: "… gardeners stick to".
+/// Whether a card can begin with this word: a sentence or a part of one does. After any other cut it reads like a scrap.
+fn begins(words: &[Word], at: usize) -> bool {
+    at == 0 || ends(words, at - 1)
+}
+
+/// Whether a card can end with this word.
+fn ends(words: &[Word], at: usize) -> bool {
+    mark(&words[at]) != ' '
+        || words.get(at + 1).is_none_or(|next| {
+            next.start_us - words[at].end_us > PAUSE_US || JOINS.contains(&plain(&next.text).as_str())
+        }) && !JOINS.contains(&plain(&words[at].text).as_str())
+}
+
+/// The last word a card shows of `from..=to`: where a part of the sentence ends, or else without small words that
+/// nothing ends with, as in "… gardeners stick to".
 fn whole(words: &[Word], from: usize, to: usize) -> usize {
     let end = end_of(words, from, to);
-    if mark(&words[end]) != ' ' {
+    if let Some(end) = (from + 2..=end).rev().find(|&i| ends(words, i)) {
         return end;
     }
     (from + 2..=end).rev().find(|&i| !is_small(&words[i])).unwrap_or(end)
+}
+
+/// Words that hold others together: "invest in their content", "time to make money".
+#[rustfmt::skip]
+const HOLDS: [&str; 26] = ["a", "an", "the", "of", "in", "on", "to", "for", "from", "with", "your", "their", "my", "our", "his",
+    "her", "its", "into", "about", "at", "by", "make", "get", "every", "more", "no"];
+
+/// What a drawing is called: the clause its word is in, when that is short, or else the words that lead up to it.
+/// "They invest in their content" is "invest in their content".
+fn named(words: &[Word], at: usize, from: usize, to: usize) -> (usize, usize) {
+    let joins = |i: usize| {
+        JOINS.contains(&plain(&words[i].text).as_str()) && !["who", "where"].contains(&plain(&words[i].text).as_str())
+    };
+    let (mut first, mut last) = (at, at);
+    while first > from && mark(&words[first - 1]) == ' ' && !joins(first - 1) {
+        first -= 1;
+    }
+    while last < to && mark(&words[last]) == ' ' && !joins(last + 1) {
+        last += 1;
+    }
+    while first < at && is_small(&words[first]) && plain(&words[first].text) != "no" {
+        first += 1;
+    }
+    // "How high the prices are", but not "how you build a shed".
+    if first > from && plain(&words[first - 1].text) == "how" {
+        first -= 1;
+    }
+    // "It showed me how high the levels are" is about how high they are.
+    if let Some(how) = (first + 1..at).find(|&i| plain(&words[i].text) == "how") {
+        first = how;
+    }
+    let object = ["you", "me", "us", "them", "it", "him", "her"].contains(&plain(&words[last].text).as_str());
+    let kept = ends(words, last) && (object || mark(&words[last]) != ' ');
+    while last > at && !kept && is_small(&words[last]) {
+        last -= 1;
+    }
+    // "The lesson I learned was" only begins to say something.
+    let asks = |i: usize| ["who", "what", "how", "where", "why"].contains(&plain(&words[i].text).as_str());
+    let starts =
+        |i: usize| ["i", "you", "we", "they", "he", "she", "i've", "you're"].contains(&plain(&words[i].text).as_str());
+    let scrap = (first + 1..last).any(|i| starts(i) && !(first..i).any(asks));
+    if last - first < 8 && !scrap {
+        return (first, last);
+    }
+    let start = first;
+    let (near, last) = around(words, at, from, to);
+    let mut first = near;
+    // Small words only count when they lead to another that says something.
+    for i in (start.max(at.saturating_sub(5))..near).rev() {
+        if !is_small(&words[i]) {
+            first = i;
+        } else if !HOLDS.contains(&plain(&words[i].text).as_str()) {
+            break;
+        }
+    }
+    (first, last)
 }
 
 /// The word with those around it that belong to it: "taller trees".
@@ -579,24 +660,29 @@ pub fn content(kind: Kind, words: &[Word], from: usize, to: usize) -> Option<Con
         Kind::Words => {
             let to = whole(words, from, to);
             let keys = keys(words, from, to);
-            (to - from < 14 && !keys.is_empty()).then_some(Content::Words { from, to, keys })
+            (!turned(words, from) && to - from < 14 && !keys.is_empty()).then_some(Content::Words { from, to, keys })
         }
         Kind::Quote => {
             let to = end_of(words, from, to);
             let (mut first, mut last) = sentence(words, from);
             last = last.max(to);
             // A long sentence is shown from this part on.
-            if last - first > 26 {
+            if last - first > 20 {
                 first = from;
-                last = last.min(first + 24).max(to);
+                let most = last.min(first + 18);
+                last = (first + 6..=most)
+                    .rev()
+                    .find(|&i| mark(&words[i]) != ' ')
+                    .unwrap_or(whole(words, first, most))
+                    .max(to);
             }
-            let marked = to.min(from + PHRASE);
+            let marked = whole(words, from, to).min(from + PHRASE - 1);
+            // All of it marked is nothing marked.
+            // Nor is the half of "they don't do this and that" that sounds like they do.
+            let most = turned(words, from) || (marked + 1 - from) * 5 >= (last + 1 - first) * 4;
+            let keys = if most { keys(words, from, marked) } else { (from..=marked).collect() };
             let rude = words[first..=last].iter().any(|word| RUDE.contains(&plain(&word.text).as_str()));
-            (last - first >= 7 && last - first <= 40 && !rude).then(|| Content::Quote {
-                from: first,
-                to: last,
-                keys: (from..=marked).collect(),
-            })
+            (last - first >= 7 && last - first <= 40 && !rude).then(|| Content::Quote { from: first, to: last, keys })
         }
         Kind::Question => {
             let asked = (from..=to).find(|&i| mark(&words[i]) == '?')?;
@@ -623,7 +709,10 @@ pub fn content(kind: Kind, words: &[Word], from: usize, to: usize) -> Option<Con
         }
         Kind::Drawing => {
             let (drawing, at) = drawn(words, from, to)?;
-            let (first, last) = around(words, at, from, to);
+            let (first, last) = named(words, at, from, to);
+            if turned(words, first) {
+                return None;
+            }
             Some(Content::Drawing { drawing, text: text(&words[first..=last]) })
         }
         Kind::Own => None,
@@ -632,19 +721,25 @@ pub fn content(kind: Kind, words: &[Word], from: usize, to: usize) -> Option<Con
 
 /// Every design these words can have, the best first.
 pub fn designs(words: &[Word], from: usize, to: usize) -> Vec<Design> {
-    const ALL: [Design; 12] = [
+    const ALL: [Design; 18] = [
         over(Kind::Step),
         full(Kind::Steps),
         full(Kind::Step),
         full(Kind::List),
+        over(Kind::List),
         full(Kind::Number),
         over(Kind::Number),
         full(Kind::Not),
+        over(Kind::Not),
         full(Kind::Question),
+        over(Kind::Question),
         over(Kind::Drawing),
         full(Kind::Drawing),
         full(Kind::Words),
+        over(Kind::Words),
         full(Kind::Quote),
+        over(Kind::Quote),
+        over(Kind::Steps),
     ];
     ALL.into_iter().filter(|design| content(design.kind, words, from, to).is_some()).collect()
 }
@@ -667,7 +762,10 @@ fn phrases(words: &[Word]) -> Vec<(usize, usize)> {
         while end - from >= PHRASE {
             // The last break that leaves neither side a scrap.
             let cut = breaks.iter().copied().rfind(|&i| i >= from + 2 && i < from + PHRASE && end - i >= 2);
-            let cut = cut.unwrap_or_else(|| (from + PHRASE - 2).min(end - 2));
+            // Without one, after a word that says something and before one that does not: "… stick | to one thing".
+            let most = (from + PHRASE - 3).min(end - 2);
+            let between = |i: &usize| !is_small(&words[*i]) && is_small(&words[i + 1]);
+            let cut = cut.or_else(|| (from + 3..=most).rev().find(between)).unwrap_or(most);
             found.push((from, cut));
             from = cut + 1;
         }
@@ -693,10 +791,34 @@ struct Wish {
     special: bool,
 }
 
+/// The first and last word a visual shows.
+fn shown(words: &[Word], visual: &Visual) -> (usize, usize) {
+    match content(visual.design.kind, words, visual.from, visual.to) {
+        Some(Content::Quote { from, to, .. } | Content::Question { from, to, .. }) => (from, to),
+        _ => (visual.from, visual.to),
+    }
+}
+
+/// Whether two visuals show nearly the same words: a good part of the same sentence, or the same said again.
+fn alike(words: &[Word], one: &Visual, other: &Visual) -> bool {
+    let (a, b) = (shown(words, one), shown(words, other));
+    let both = (a.1.min(b.1) + 1).saturating_sub(a.0.max(b.0));
+    if both as f64 >= (a.1 - a.0).min(b.1 - b.0) as f64 * 0.4 && both > 0 {
+        return true;
+    }
+    let telling = |(from, to): (usize, usize)| -> Vec<String> {
+        words[from..=to].iter().filter(|word| !is_small(word)).map(|word| plain(&word.text)).collect()
+    };
+    let (one, other) = (telling(a), telling(b));
+    let (few, many) = if one.len() <= other.len() { (one, other) } else { (other, one) };
+    let same = few.iter().filter(|word| many.contains(word)).count();
+    same > 0 && same as f64 >= few.len() as f64 * 0.6
+}
+
 /// The visuals for a video: what the speaker counts, lists, numbers, warns of and asks gets its card, and between
 /// those a card or a drawing keeps something new coming every few seconds, with the speaker in between. `room` says
-/// whether there is room above the speaker's head at a time.
-pub fn propose(words: &[Word], duration_us: i64, room: impl Fn(i64) -> bool) -> Vec<Visual> {
+/// whether a design of the words from one to another can be shown as it is meant.
+pub fn propose(words: &[Word], duration_us: i64, room: impl Fn(usize, usize, Design) -> bool) -> Vec<Visual> {
     let mut wishes: Vec<Wish> = Vec::new();
     let steps = steps(words);
     let mut taken = vec![false; words.len()];
@@ -715,7 +837,12 @@ pub fn propose(words: &[Word], duration_us: i64, room: impl Fn(i64) -> bool) -> 
         if let (Some(first), Some(last)) = (items.first(), items.last())
             && !taken[first.0..=last.1].contains(&true)
         {
-            wishes.push(Wish { from: first.0, to: last.1, designs: vec![full(Kind::List)], special: true });
+            wishes.push(Wish {
+                from: first.0,
+                to: last.1,
+                designs: vec![full(Kind::List), over(Kind::List)],
+                special: true,
+            });
             taken[first.0..=last.1].fill(true);
         }
         start = end + 1;
@@ -733,28 +860,39 @@ pub fn propose(words: &[Word], duration_us: i64, room: impl Fn(i64) -> bool) -> 
             wishes.push(Wish { from, to, designs, special });
         }
     }
+    // A short video has a short opening and goodbye.
+    let opening = FIRST_US.min(duration_us / 10);
+    let goodbye = LAST_US.min(duration_us / 20);
+    // A sentence that began too early can still have a card on its next part.
+    for wish in wishes.iter_mut().filter(|wish| words[wish.from].start_us < opening && !wish.special) {
+        let later = |i: &usize| words[*i].start_us >= opening && begins(words, *i);
+        if let Some(from) = (wish.from..(wish.to + 1).saturating_sub(3)).find(later) {
+            wish.from = from;
+            wish.designs = designs(words, from, wish.to);
+        }
+    }
     wishes.retain(|wish| {
         !words[wish.from..=wish.to].iter().any(|word| RUDE.contains(&plain(&word.text).as_str()))
-            && words[wish.from].start_us >= FIRST_US
+            && words[wish.from].start_us >= opening
     });
+
     wishes.sort_by_key(|wish| wish.from);
 
     let mut chosen: Vec<Visual> = Vec::new();
-    // How long there was no face, and the kinds used last.
-    let mut covered_since = 0;
+    // Since when something was on screen without a break, and how long the speaker was hidden in all.
+    let mut busy_since = 0;
+    let mut hidden = 0;
     for (n, wish) in wishes.iter().enumerate() {
         let start = words[wish.from].start_us;
         let end = chosen.last().map_or(0, |last| leaves(words, last.to, duration_us));
         if start < end {
             continue;
         }
-        let gap = start - end;
-        if gap > 700_000 {
-            covered_since = start;
+        if start - end > 700_000 {
+            busy_since = start;
         }
-        let busy = start - covered_since;
-        // The speaker comes back at the latest after some seconds, unless there is something to count or list.
-        if !wish.special && busy > 4_000_000 {
+        // The speaker is alone again at the latest after some seconds, unless there is something to count or list.
+        if !wish.special && start - busy_since > 4_000_000 {
             continue;
         }
         let mut to = wish.to;
@@ -762,28 +900,58 @@ pub fn propose(words: &[Word], duration_us: i64, room: impl Fn(i64) -> bool) -> 
         while leaves(words, to, duration_us) - start < LEAST_US && to + 1 < next.min(words.len()) {
             to += 1;
         }
+        // What would run into the goodbye leaves with an earlier word.
+        while !wish.special && to > wish.from + 3 && leaves(words, to, duration_us) > duration_us - goodbye {
+            to -= 1;
+        }
         let stays = leaves(words, to, duration_us) - start;
-        if stays < SHORTEST_US || start + stays > duration_us - LAST_US && !wish.special {
+        if stays < SHORTEST_US || start + stays > duration_us - goodbye && !wish.special {
             continue;
         }
-        let recent =
-            |design: &Design, back: usize| chosen.iter().rev().take(back).any(|v| v.design.kind == design.kind);
+        let share = (hidden + stays) as f64 / (start + stays) as f64;
+        let too_hidden = share > HIDDEN;
         let fits = |design: &&Design| {
-            (design.full || room(start)) && (to == wish.to || content(design.kind, words, wish.from, to).is_some())
+            let visual = Visual { from: wish.from, to, design: **design };
+            let Some(content) = content(design.kind, words, wish.from, to) else { return false };
+            let good = match content {
+                // One word under a drawing says too little.
+                Content::Drawing { text, .. } => text.contains(' ') && begins(words, wish.from),
+                // Neither do "That might be" and "and not just seeds".
+                Content::Words { from, to, .. } => {
+                    let joined = usize::from(JOINS.contains(&plain(&words[from].text).as_str()));
+                    begins(words, from) && ends(words, to) && to + 1 - from >= 4 + joined
+                }
+                _ => true,
+            };
+            let counts = matches!(design.kind, Kind::Step | Kind::Steps);
+            let listed = counts || design.kind == Kind::List;
+            (listed || wish.special && !(design.full && share > HIDDEN + 0.1) || good && !(design.full && too_hidden))
+                && (counts || !chosen.iter().rev().take(4).any(|before| alike(words, before, &visual)))
+                && room(wish.from, to, **design)
         };
-        // Something else than the last two, or at least than the last one.
         let fitting: Vec<&Design> = wish.designs.iter().filter(fits).collect();
-        // A drawing is now over the talk and now has the screen for itself.
-        let small = chosen.iter().rev().find(|v| v.design.kind == Kind::Drawing).is_some_and(|v| !v.design.full);
-        let fitting: Vec<&Design> = match small && fitting.contains(&&full(Kind::Drawing)) {
-            true => fitting.into_iter().filter(|design| **design != over(Kind::Drawing)).collect(),
-            false => fitting,
+        let recent = |design: &Design, back: usize| {
+            chosen.iter().rev().take(back).any(|visual| visual.design.kind == design.kind)
         };
+        // After a card that hid the speaker one that does not, and the other way round.
+        let was_full = chosen.last().is_some_and(|last| last.design.full);
+        let turn = |design: &&&Design| design.full != was_full && !(design.full && too_hidden);
         let design = match wish.special {
-            true => fitting.first(),
-            false => (0..=2).rev().find_map(|back| fitting.iter().find(|design| !recent(design, back))),
+            // Steps look alike, and the last one shows them all.
+            true if fitting.first().is_some_and(|design| matches!(design.kind, Kind::Step | Kind::Steps)) => {
+                fitting.first()
+            }
+            true => fitting.iter().find(turn).or(fitting.first()),
+            // Something else than the last two, or at least than the last one.
+            false => (0..=2).rev().find_map(|back| {
+                let mut others = fitting.iter().filter(|design| !recent(design, back));
+                others.clone().find(turn).or_else(|| others.next())
+            }),
         };
         if let Some(design) = design {
+            if design.full {
+                hidden += stays;
+            }
             chosen.push(Visual { from: wish.from, to, design: **design });
         }
     }
@@ -968,7 +1136,7 @@ pub(crate) mod tests {
     #[test]
     fn something_new_comes_every_few_seconds() {
         let words = said(TIPS);
-        let visuals = propose(&words, end(&words), |_| true);
+        let visuals = propose(&words, end(&words), |_, _, _| true);
         let shown = show(&words, &visuals);
         let kinds: Vec<Kind> = visuals.iter().map(|v| v.design.kind).collect();
         for kind in [Kind::Step, Kind::Steps, Kind::Number, Kind::Not, Kind::Question, Kind::List] {
@@ -990,7 +1158,93 @@ pub(crate) mod tests {
             assert!(pair[0].design != pair[1].design, "{shown:#?}");
         }
         // Without room above the head everything fills the screen.
-        assert!(propose(&words, end(&words), |_| false).iter().all(|v| v.design.full));
+        assert!(propose(&words, end(&words), |_, _, design| design.full).iter().all(|v| v.design.full));
+    }
+
+    #[test]
+    fn a_drawing_is_called_what_is_said_of_it() {
+        let called = |text: &str| {
+            let words = said(text);
+            match content(Kind::Drawing, &words, 0, words.len() - 1) {
+                Some(Content::Drawing { text, .. }) => text,
+                _ => String::new(),
+            }
+        };
+        assert_eq!(called("They invest in their content."), "Invest in their content");
+        assert_eq!(
+            called("They look at what other winners are doing and they copy it."),
+            "Look at what other winners are doing"
+        );
+        assert_eq!(called("Nobody knows who you are."), "Nobody knows who you are");
+        assert_eq!(
+            called("The gardener next door slowly builds up a good relationship with every single neighbour."),
+            "Good relationship"
+        );
+        assert_eq!(called("It showed me how high the levels are."), "How high the levels are");
+        assert_eq!(called("They never dig deep and buy as many plants as they can."), "");
+        assert_eq!(called("I think the lesson I kind of learned here was not to worry."), "Lesson");
+    }
+
+    #[test]
+    fn nothing_is_shown_twice() {
+        let words = said(
+            "This is only the start of it all. Even buying a small shed like a wooden one, a book that gives you \
+             advice or a tool that makes your beds look a lot better. Then it rains for days on end over here. Tidy \
+             beds look a lot better with a tool. And that is all there is to say about it, so go out now.",
+        );
+        for room in [true, false] {
+            let visuals = propose(&words, end(&words), |_, _, design| design.full || room);
+            assert!(visuals.len() > 2, "{:?}", show(&words, &visuals));
+            for (n, one) in visuals.iter().enumerate() {
+                for other in &visuals[n + 1..] {
+                    assert!(!alike(&words, one, other), "{:?}", show(&words, &visuals));
+                }
+            }
+        }
+        let words = said("Even buying a small shed like a wooden one, a book that gives you good advice.");
+        let quote = Visual { from: 0, to: 8, design: full(Kind::Words) };
+        let whole = Visual { from: 9, to: 15, design: full(Kind::Quote) };
+        assert!(alike(&words, &quote, &whole), "the quote shows all of the sentence");
+    }
+
+    #[test]
+    fn the_speaker_is_seen_for_half_of_the_video() {
+        let words = said(&TIPS.repeat(2));
+        let long = end(&words);
+        let hidden = |room: bool| {
+            let visuals = propose(&words, long, |_, _, design| design.full || room);
+            let on: Vec<(usize, usize)> = visuals.iter().map(|v| (v.from, v.to)).collect();
+            let times = schedule(&on, &words, long, &[]).into_iter().flatten();
+            let full: i64 = times.zip(&visuals).filter(|(_, v)| v.design.full).map(|((a, b), _)| b - a).sum();
+            full as f64 / long as f64
+        };
+        // Without any room for a card beside the speaker. What is counted and listed always shows.
+        assert!(hidden(false) < 0.62, "{}", hidden(false));
+        assert!(hidden(true) < 0.5, "{}", hidden(true));
+    }
+
+    #[test]
+    fn a_short_clip_gets_more_than_one() {
+        let words = said(
+            "They say that it is pretty likely that the rain comes, or that the wind picks up a lot, and you \
+            then have to put every pot inside before the night.",
+        );
+        assert!(end(&words) < 11_000_000);
+        let visuals = propose(&words, end(&words), |_, _, _| true);
+        assert!(visuals.len() >= 2, "{:?}", show(&words, &visuals));
+    }
+
+    #[test]
+    fn a_card_is_no_scrap_of_a_sentence() {
+        let words = said(
+            "They do these things. That might be. Most of the number one gardeners stick to one kind of rose. \
+            They never plant twenty different seeds and hope for as many flowers as they possibly can. That is it.",
+        );
+        for visual in propose(&words, end(&words), |_, _, design| design.full) {
+            if let Some(Content::Words { from, to, .. }) = content(visual.design.kind, &words, visual.from, visual.to) {
+                assert!(begins(&words, from) && ends(&words, to) && to - from >= 3, "{}", text(&words[from..=to]));
+            }
+        }
     }
 
     #[test]
@@ -1002,7 +1256,7 @@ pub(crate) mod tests {
             "a b c d e f g h i j k l m n o p q r s t u v w x y z",
         ] {
             let words = said(text);
-            for visual in propose(&words, end(&words), |_| true) {
+            for visual in propose(&words, end(&words), |_, _, _| true) {
                 assert!(content(visual.design.kind, &words, visual.from, visual.to).is_some(), "{visual:?}");
                 let rude = |w: &Word| RUDE.contains(&plain(&w.text).as_str());
                 assert!(!words[visual.from..=visual.to].iter().any(rude));
@@ -1011,7 +1265,7 @@ pub(crate) mod tests {
                 assert!(from <= to && to - from <= PHRASE);
             }
         }
-        assert!(propose(&[], 0, |_| true).is_empty());
+        assert!(propose(&[], 0, |_, _, _| true).is_empty());
     }
 
     #[test]
